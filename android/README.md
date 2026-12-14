@@ -7,11 +7,11 @@ der Sicherung; der Leitstand holt sie ab und löscht sie danach. Protokoll:
 [`../protokoll/vertrag.md`](../protokoll/vertrag.md).
 
 **Stand 14.12.2026 abends: läuft am Pixel 10 (Android 37).** Punkte 1–5, 7 und 8 (mit Laptop-Kamera)
-der Prüfliste bestanden; 6, 9, 10 offen. **Handy 2 (Xiaomi 21081111RG, Android 14):** Punkte 1–5 bestanden, 7 nach den Maßen. Tablet noch nicht.
+der Prüfliste bestanden; 6, 9, 10 offen. **Handy 2 (Xiaomi 21081111RG, Android 14):** Punkte 1–5, 7 und 8 (mit dem Pixel) bestanden. Tablet noch nicht.
 
 **Befund Bildrate:** Das Pixel hält die Bildrate in jeder Aufnahme exakt, aber nicht immer genau 30:
 33,339 ms (29,995 Bilder/s, Belichtung 30 ms) und 33,44 ms (29,904 Bilder/s, Belichtung 10 ms,
-ISO 673). Warum, ist offen (gelieferte `SENSOR_FRAME_DURATION` noch nicht ausgelesen). Der
+ISO 673; ebenso 33,441 ms bei 11 ms und ISO 185 am 14.12.2026, 22:16 — bisher also 33,44 ms bei kurzer, 33,339 ms bei langer Belichtung, *Beobachtung an drei Aufnahmen*). Warum, ist offen (gelieferte `SENSOR_FRAME_DURATION` noch nicht ausgelesen). Der
 Zuschnitt gleicht es aus: 1 doppeltes Bild auf 11 s, Rest ≤ ½ Bild. Das Xiaomi taktet ebenso fest, aber etwas schneller (33,316 ms, 30,016 Bilder/s); dort fällt beim Zuschnitt etwa jede Minute ein Bild weg (*Rechnung*: 0,017 ms × 1800 Bilder ≈ 30 ms ≈ 1 Bild).
 
 ## Bauen und installieren
@@ -59,7 +59,7 @@ Erst Pixel 10, dann Handy 2. Jede Zeile mit Datum und Ergebnis eintragen.
 | 5 | feste Bildrate im Video | `ffprobe` auf `roh/cam0N.mp4`: `r_frame_rate` = `avg_frame_rate` | **Pixel 10: ja** im Rahmen: `30/1` gegen `187500/6251` (29,995; der Sensor taktet 33,339 statt 33,333 ms). **Xiaomi: ja** im Rahmen: `30/1` gegen `1689375/56281` (30,016; der Sensor taktet 33,316 ms, also etwas schneller als 30) |
 | 6 | Bildschirm aus während der Aufnahme | Handy sperren, 30 s, Stopp | |
 | 7 | Hochformat | Handy hochkant: `videos/cam0N.mp4` steht aufrecht | **Pixel 10: ja** — `roh/` 1920 × 1080 mit Drehung −90° in den Metadaten, `videos/` 1080 × 1920 und aufrecht (angesehen in der Klatschaufnahme 14.12.2026, 18:12); **Xiaomi: Drehung −90° in den Metadaten, `videos/` 1080 × 1920** (Bild nicht angesehen) |
-| 8 | Zwei Handys + Webcam zugleich | Klatschen oder Arm fallen lassen: in `videos/` im selben Bild (± 1) | **Pixel 10 + Laptop-Kamera, 14.12.2026 (18:12, Ben klatscht mehrmals): ja.** Bilder angesehen: Die Hände treffen sich in beiden Videos in Bild 261, der höchste Punkt der Arme liegt in beiden bei 252–254. Rechnerisch (`python -m leitstand.kern.versatz`, Kreuzkorrelation der Bewegung) +0,8 Bilder, Korrelation 0,65 — die Kurve ist breit (0,64 bei 0, 0,65 bei +1), also nur grob. Mit zwei Handys offen. **Vorstufe, 18:05:** Ben aus dem Fenster mit Laptop-Kamera + Pixel 10, ≈ 11 s: beide ohne Lücke (324 und 327 Bilder), Zuschnitt 322 Bilder, Rest Webcam ≤ 8,1 ms, Pixel ≤ 1,8 ms; ob ein Ereignis im selben Bild liegt, nicht angesehen |
+| 8 | Zwei Handys + Webcam zugleich | Klatschen oder Arm fallen lassen: in `videos/` im selben Bild (± 1) | **Pixel 10 + Laptop-Kamera, 14.12.2026 (18:12, Ben klatscht mehrmals): ja.** Bilder angesehen: Die Hände treffen sich in beiden Videos in Bild 261, der höchste Punkt der Arme liegt in beiden bei 252–254. Rechnerisch (`python -m leitstand.kern.versatz`, Kreuzkorrelation der Bewegung) +0,8 Bilder, Korrelation 0,65 — die Kurve ist breit (0,64 bei 0, 0,65 bei +1), also nur grob. **Pixel 10 + Xiaomi, 14.12.2026 (22:16, Ben klatscht, Arme über den Kopf, Laptop als Leitgerät): ja.** Beide 366 Bilder ohne Lücke, Zuschnitt 365 Bilder, Rest Pixel ≤ 16,7 ms (1 Bild doppelt), Xiaomi ≤ 6,4 ms. Rechnerisch −0,17 Bilder, Korrelation 0,79; die stärksten Bewegungen liegen in beiden bei Bild 158–164 und 184–190. Bilder 155–165 und 182–192 nebeneinander angesehen (danach gelöscht): Öffnen und Schließen der Hände laufen in beiden Videos Bild für Bild gleich, ein Versatz von einem Bild ist nicht zu erkennen. Beide Videos stehen aufrecht (Punkt 7 am Xiaomi damit auch angesehen). **Vorstufe, 18:05:** Ben aus dem Fenster mit Laptop-Kamera + Pixel 10, ≈ 11 s: beide ohne Lücke (324 und 327 Bilder), Zuschnitt 322 Bilder, Rest Webcam ≤ 8,1 ms, Pixel ≤ 1,8 ms; ob ein Ereignis im selben Bild liegt, nicht angesehen |
 | 9 | Aufgeräumt | nach dem Einsammeln: App-Info → Speicher klein; nichts in Google Fotos | |
 | 10 | Wenig Licht | Abend, Lampe: Bildrate bleibt 30 (Belichtung höchstens 0,9 Bilddauer, ISO gleicht aus) | |
 
