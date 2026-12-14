@@ -69,7 +69,10 @@ class Sitzung:
         fehler = {s: f for s, f in _alle(self.kameras, lambda k: k.starten(aufnahme_id, start_ns)).items()
                   if isinstance(f, Exception)}
         if fehler:
+            # Die Geräte, die angenommen haben, stoppen und ihre (leeren) Dateien gleich löschen;
+            # sonst bleiben sie auf dem Handy liegen (Pixel 10, 14.12.2026: 0-Byte-Video von 18:11)
             _alle(self.kameras, lambda k: k.stoppen(aufnahme_id))
+            _alle(self.kameras, lambda k: k.aufraeumen(aufnahme_id))
             raise AblaufFehler("Start: " + "; ".join(f"{s}: {f}" for s, f in fehler.items()))
         self.aufnahme_id, self.start_ns, self.stop_ns = aufnahme_id, start_ns, None
         return aufnahme_id
@@ -156,4 +159,29 @@ class Sitzung:
                     except Exception as fehler:  # noqa: BLE001
                         melden(f"{k.name}: löschen auf dem Gerät: {fehler}")
         self.aufnahme_id = None
+        if auf_geraet_loeschen:
+            self.reste_abraeumen(melden)
         return bericht
+
+    def reste_abraeumen(self, melden=print) -> dict[str, object]:
+        """Löscht leere Reste abgebrochener Aufnahmen auf den Geräten. Aufnahmen mit Bildern
+        bleiben liegen und werden nur gemeldet: Sie sind vielleicht noch nicht eingesammelt."""
+        def je_kamera(k: Kamera) -> list[str]:
+            liegen = []
+            for rest in k.reste():
+                if rest.aufnahme_id == self.aufnahme_id:
+                    continue
+                if rest.leer:
+                    k.rest_loeschen(rest)
+                    melden(f"{k.name}: leeren Rest {rest.aufnahme_id} gelöscht ({', '.join(rest.dateien)})")
+                else:
+                    liegen.append(rest.aufnahme_id)
+                    melden(f"{k.name}: Aufnahme {rest.aufnahme_id} ({rest.groesse / 1e6:.1f} MB) "
+                           "liegt noch auf dem Gerät, nicht eingesammelt")
+            return liegen
+
+        ergebnis = _alle(self.kameras, je_kamera)
+        for k in self.kameras:
+            if isinstance(ergebnis[k.schluessel()], Exception):
+                melden(f"{k.name}: Reste prüfen: {ergebnis[k.schluessel()]}")
+        return ergebnis

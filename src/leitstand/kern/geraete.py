@@ -69,8 +69,25 @@ class Kamera(abc.ABC):
     def aufraeumen(self, aufnahme_id: str) -> None:
         """Nach geprüftem Einsammeln: Dateien auf dem Gerät löschen."""
 
+    def reste(self) -> list[Rest]:
+        """Aufnahmen, die noch auf dem Gerät liegen (nicht eingesammelt oder abgebrochen)."""
+        return []
+
+    def rest_loeschen(self, rest: Rest) -> None:
+        pass
+
     def schliessen(self) -> None:
         pass
+
+
+@dataclass
+class Rest:
+    """Dateien einer früheren Aufnahme auf dem Gerät."""
+
+    aufnahme_id: str
+    dateien: list[str]
+    groesse: int       # Bytes zusammen
+    leer: bool         # kein brauchbares Bild: Video fehlt oder hat 0 Byte, oder Zeiten ohne Zeile
 
 
 class AgentKamera(Kamera):
@@ -159,4 +176,22 @@ class AgentKamera(Kamera):
 
     def aufraeumen(self, aufnahme_id: str) -> None:
         for name in (f"{aufnahme_id}.mp4", f"{aufnahme_id}_zeiten.csv"):
+            self.agent.loeschen(name)
+
+    def reste(self) -> list[Rest]:
+        gruppen: dict[str, dict[str, int]] = {}
+        for d in self.agent.dateien():
+            for endung in ("_zeiten.csv", ".mp4"):
+                if d["name"].endswith(endung):
+                    gruppen.setdefault(d["name"][: -len(endung)], {})[endung] = int(d["groesse"])
+                    break
+        nur_kopf = len(protokoll.zeiten_schreiben([]).encode("utf-8"))
+        return [Rest(aufnahme_id=aid,
+                     dateien=[aid + endung for endung in sorted(teile)],
+                     groesse=sum(teile.values()),
+                     leer=teile.get(".mp4", 0) == 0 or teile.get("_zeiten.csv", 0) <= nur_kopf)
+                for aid, teile in sorted(gruppen.items())]
+
+    def rest_loeschen(self, rest: Rest) -> None:
+        for name in rest.dateien:
             self.agent.loeschen(name)

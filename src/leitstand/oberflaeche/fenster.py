@@ -310,7 +310,11 @@ class Fenster(QMainWindow):
                     self._zustand(k.schluessel(), f"eingestellt, {r.get('bildrate')} Bilder/s")
                     self.melden(f"{k.name}: {r}")
 
-        self._hintergrund(sitzung.einstellen, e, fertig=fertig)
+        def reste_dann_einstellen(e):
+            sitzung.reste_abraeumen(melden=lambda t: self._meldung.emit(t))
+            return sitzung.einstellen(e)
+
+        self._hintergrund(reste_dann_einstellen, e, fertig=fertig)
 
     def starten(self) -> None:
         kameras = self.gewaehlt()
