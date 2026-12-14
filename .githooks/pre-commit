@@ -1,0 +1,15 @@
+#!/bin/sh
+# Hält Videos, Bewegungsdaten und große Dateien aus dem Repo (README.md, „Was nie ins Repo kommt“).
+# Eingeschaltet mit: git config core.hooksPath .githooks
+verboten=$(git diff --cached --name-only --diff-filter=AM | grep -Ei '\.(mp4|mov|avi|mkv|webm|trc|c3d|mot|apk|aab|jks|keystore)$|_zeiten.*\.csv$|(^|/)aufnahmen/')
+if [ -n "$verboten" ]; then
+  echo "pre-commit: Diese Dateien gehören nicht ins Repo (Videos, Bewegungsdaten, Schlüssel):" >&2
+  echo "$verboten" >&2
+  exit 1
+fi
+gross=$(git diff --cached --name-only --diff-filter=AM -z | xargs -0 -r -I{} sh -c 'test -f "{}" && test $(wc -c < "{}") -gt 2000000 && echo "{}"')
+if [ -n "$gross" ]; then
+  echo "pre-commit: Dateien über 2 MB — wirklich ins Repo? (sonst: git commit --no-verify nur nach Prüfung)" >&2
+  echo "$gross" >&2
+  exit 1
+fi

@@ -1,0 +1,159 @@
+"""Eine Aufnahme mit mehreren Kameras: einstellen, gemeinsam starten, stoppen, einsammeln, ablegen.
+
+Ohne Oberfläche; der Leitstand (PySide6) und Tests rufen dasselbe auf. Später läuft dieselbe
+Abfolge auf einem Handy als Leitgerät in Kotlin (M6), gegen protokoll/vertrag.md.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import platform
+import shutil
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
+from pathlib import Path
+
+from . import protokoll, pruefen, uhr, zuschnitt
+from .geraete import Einstellung, Ergebnis, Kamera
+
+
+def neue_aufnahme_id(jetzt: dt.datetime | None = None) -> str:
+    return (jetzt or dt.datetime.now()).strftime("%Y-%m-%d_%H%M%S")
+
+
+def _alle(kameras: list[Kamera], aufgabe) -> dict[str, object]:
+    """Führt `aufgabe(kamera)` für alle zugleich aus; Ergebnis oder Ausnahme je Kamera."""
+    if not kameras:
+        return {}
+    with ThreadPoolExecutor(max_workers=len(kameras)) as pool:
+        zukunft = {k.schluessel(): pool.submit(aufgabe, k) for k in kameras}
+    ergebnis = {}
+    for schluessel, z in zukunft.items():
+        try:
+            ergebnis[schluessel] = z.result()
+        except Exception as fehler:  # noqa: BLE001 — je Kamera melden, nicht abbrechen
+            ergebnis[schluessel] = fehler
+    return ergebnis
+
+
+class AblaufFehler(RuntimeError):
+    pass
+
+
+class Sitzung:
+    def __init__(self, ziel: Path, kameras: list[Kamera] | None = None):
+        self.ziel = Path(ziel)
+        self.kameras: list[Kamera] = list(kameras or [])
+        self.einstellung = Einstellung()
+        self.aufnahme_id: str | None = None
+        self.start_ns: int | None = None
+        self.stop_ns: int | None = None
+
+    def einstellen(self, e: Einstellung) -> dict[str, object]:
+        self.einstellung = e
+        return _alle(self.kameras, lambda k: k.einstellen(e))
+
+    def starten(self, aufnahme_id: str | None = None, vorlauf_s: float = 2.0) -> str:
+        if not self.kameras:
+            raise AblaufFehler("keine Kamera gewählt")
+        aufnahme_id = protokoll.aufnahme_id_pruefen(aufnahme_id or neue_aufnahme_id())
+        if (self.ziel / aufnahme_id).exists():
+            raise AblaufFehler(f"{self.ziel / aufnahme_id} gibt es schon")
+        fehler = {s: f for s, f in _alle(self.kameras, lambda k: k.uhr_vorher()).items()
+                  if isinstance(f, Exception)}
+        if fehler:
+            raise AblaufFehler("Uhrenabgleich: " + "; ".join(f"{s}: {f}" for s, f in fehler.items()))
+        # Der Vorlauf deckt die Befehle an alle ab; jeder Agent wartet selbst bis start_ns
+        start_ns = uhr.jetzt_ns() + int(vorlauf_s * 1e9)
+        fehler = {s: f for s, f in _alle(self.kameras, lambda k: k.starten(aufnahme_id, start_ns)).items()
+                  if isinstance(f, Exception)}
+        if fehler:
+            _alle(self.kameras, lambda k: k.stoppen(aufnahme_id))
+            raise AblaufFehler("Start: " + "; ".join(f"{s}: {f}" for s, f in fehler.items()))
+        self.aufnahme_id, self.start_ns, self.stop_ns = aufnahme_id, start_ns, None
+        return aufnahme_id
+
+    def stoppen(self) -> dict[str, object]:
+        if self.aufnahme_id is None:
+            raise AblaufFehler("keine Aufnahme läuft")
+        self.stop_ns = uhr.jetzt_ns()
+        aufnahme_id = self.aufnahme_id
+        return _alle(self.kameras, lambda k: k.stoppen(aufnahme_id))
+
+    def einsammeln(self, auf_geraet_loeschen: bool = True, zuschneiden: bool = True,
+                   melden=print) -> dict:
+        """Holt alle Dateien, prüft, schneidet zu und schreibt aufnahme.json. Gibt deren Inhalt zurück."""
+        if self.aufnahme_id is None:
+            raise AblaufFehler("keine Aufnahme")
+        aufnahme_id = self.aufnahme_id
+        ordner = self.ziel / aufnahme_id
+        roh = ordner / "roh"
+        roh.mkdir(parents=True, exist_ok=False)
+        namen = {k.schluessel(): f"cam{i:02d}" for i, k in enumerate(self.kameras, start=1)}
+
+        def holen(k: Kamera) -> Ergebnis:
+            melden(f"{k.name}: einsammeln …")
+            return k.einsammeln(aufnahme_id, roh / f"{namen[k.schluessel()]}.mp4")
+
+        ergebnisse = _alle(self.kameras, holen)
+        bericht: dict = {
+            "aufnahme_id": aufnahme_id,
+            "protokoll": protokoll.PROTOKOLL,
+            "leitstand": {"system": platform.system(), "uhr": "time.monotonic_ns"},
+            "start_ns": self.start_ns, "stop_ns": self.stop_ns,
+            "einstellung": asdict(self.einstellung),
+            "kameras": [],
+        }
+        zeiten: dict[str, list[int]] = {}
+        for k in self.kameras:
+            s, name = k.schluessel(), namen[k.schluessel()]
+            eintrag = {"name": name, "geraet": k.beschreibung()}
+            e = ergebnisse[s]
+            if isinstance(e, Exception):
+                eintrag["fehler"] = str(e)
+                melden(f"{k.name}: Fehler beim Einsammeln: {e}")
+            else:
+                (roh / f"{name}_zeiten.csv").write_text(
+                    protokoll.zeiten_schreiben(e.zeiten_ns), encoding="utf-8")
+                befund = pruefen.pruefen(e.video, e.zeiten_ns, self.einstellung.bildrate)
+                eintrag.update({"einstellung": e.einstellung, "uhr": e.uhr,
+                                "pruefung": befund.als_dict(),
+                                "warnungen": e.warnungen + befund.warnungen})
+                for w in eintrag["warnungen"]:
+                    melden(f"{k.name}: {w}")
+                if len(e.zeiten_ns) >= 2:
+                    zeiten[name] = e.zeiten_ns
+            bericht["kameras"].append(eintrag)
+
+        if zuschneiden and len(zeiten) >= 1 and len(zeiten) == len(self.kameras):
+            try:
+                plan = zuschnitt.planen(zeiten, self.einstellung.bildrate)
+                videos = ordner / "videos"
+                videos.mkdir()
+                for name, auswahl in plan.auswahl.items():
+                    melden(f"{name}: zuschneiden ({plan.bilder} Bilder) …")
+                    zuschnitt.schreiben(roh / f"{name}.mp4", videos / f"{name}.mp4", auswahl,
+                                        plan.bildrate)
+                bericht["zuschnitt"] = plan.als_dict()
+                bericht["pose2sim"] = {"frame_rate": self.einstellung.bildrate,
+                                       "hinweis": "Config.toml: frame_rate fest eintragen statt 'auto'"}
+            except (ValueError, RuntimeError) as fehler:
+                bericht["zuschnitt"] = {"fehler": str(fehler)}
+                melden(f"Zuschnitt: {fehler}")
+                shutil.rmtree(ordner / "videos", ignore_errors=True)
+        elif zuschneiden:
+            bericht["zuschnitt"] = {"fehler": "nicht alle Kameras haben geliefert"}
+
+        (ordner / "aufnahme.json").write_text(
+            json.dumps(bericht, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        if auf_geraet_loeschen:
+            for k in self.kameras:
+                if not isinstance(ergebnisse[k.schluessel()], Exception):
+                    try:
+                        k.aufraeumen(aufnahme_id)
+                    except Exception as fehler:  # noqa: BLE001
+                        melden(f"{k.name}: löschen auf dem Gerät: {fehler}")
+        self.aufnahme_id = None
+        return bericht

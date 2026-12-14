@@ -1,0 +1,3 @@
+{"_erklaerung": "UDP-Pakete als Hex, Big Endian; siehe vertrag.md, Abschnitt Uhr",
+ "anfrage": {"nummer": 7, "t1_ns": 1000000000, "hex": "4d43553100000007000000003b9aca00"},
+ "antwort": {"nummer": 7, "t2_ns": 5000000123, "hex": "4d43553100000007000000012a05f27b"}}

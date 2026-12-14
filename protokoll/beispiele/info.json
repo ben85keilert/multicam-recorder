@@ -1,0 +1,20 @@
+{
+  "protokoll": 1,
+  "geraet": {"name": "Pixel 10", "hersteller": "Google", "modell": "Pixel 10", "android": 16},
+  "uhr_udp_port": 8766,
+  "zustand": "bereit",
+  "kameras": [
+    {
+      "id": "0",
+      "richtung": "hinten",
+      "stufe": "FULL",
+      "zeitquelle": "REALTIME",
+      "stabilisierung_abschaltbar": true,
+      "fokus_fest_moeglich": true,
+      "formate": [
+        {"breite": 1920, "hoehe": 1080, "bildraten": [30, 60]},
+        {"breite": 1280, "hoehe": 720, "bildraten": [30, 60]}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+build/
+
+# Aufnahmen: Videos, Bewegungsdaten und Zeiten nie ins Repo (Gesichter)
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.webm
+*.trc
+*.c3d
+*.mot
+*_zeiten*.csv
+aufnahmen/
+.arbeit/
+
+# Android
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/**/build/
+*.apk
+*.aab
+*.keystore
+*.jks
