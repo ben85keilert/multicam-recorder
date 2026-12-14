@@ -6,10 +6,9 @@ Die Dateien bleiben im Speicher der App (`filesDir/aufnahmen`), nicht in der Gal
 der Sicherung; der Leitstand holt sie ab und löscht sie danach. Protokoll:
 [`../protokoll/vertrag.md`](../protokoll/vertrag.md).
 
-**Stand 14.12.2026: übersetzt (`assembleDebug`, Lint ohne Fehler), Tests auf der JVM grün,
-gegen den Python-Leitstand auf der JVM geprüft (Kamera dort als Attrappe). Auf keinem Handy
-gelaufen.** Alles, was Camera2, MediaRecorder, Drehung und Dienst betrifft, ist erst mit der
-Prüfliste unten belegt.
+**Stand 14.12.2026 abends: läuft am Pixel 10 (Android 37).** Punkte 1–5 der Prüfliste
+bestanden, 7 halb (Video hochkant, ob aufrecht, sieht Ben nach); 6, 8, 9, 10 offen. Handy 2 und
+Tablet noch nicht.
 
 ## Bauen und installieren
 
@@ -49,13 +48,13 @@ Erst Pixel 10, dann Handy 2. Jede Zeile mit Datum und Ergebnis eintragen.
 
 | # | Prüfen | Wie | Ergebnis |
 |---|---|---|---|
-| 1 | App startet, Dienst läuft, Adresse wird gezeigt | installieren, öffnen, Erlaubnisse geben | |
-| 2 | Leitstand findet das Handy | `uv run leitstand`: erscheint von selbst (mDNS), sonst „Adresse …“ | |
-| 3 | Einstellen | 1920 × 1080, 30 Bilder/s, „Einstellen“: Protokoll im Leitstand zeigt `belichtung: fest` und ISO, `fokus: fest`; Vorschau erscheint | |
-| 4 | Aufnahme 30 s | Start, Stopp: keine Warnung im Leitstand; `aufnahme.json`: Bilder im Video = Zeiten, Bildrate 30,0, keine Lücken, Drift in ppm | |
-| 5 | feste Bildrate im Video | `ffprobe` auf `roh/cam0N.mp4`: `r_frame_rate` = `avg_frame_rate` | |
+| 1 | App startet, Dienst läuft, Adresse wird gezeigt | installieren, öffnen, Erlaubnisse geben | **Pixel 10, 14.12.2026: ja** (installiert über den Browser, adb ging weder per Kabel noch per WLAN) |
+| 2 | Leitstand findet das Handy | `uv run leitstand`: erscheint von selbst (mDNS), sonst „Adresse …“ | **Pixel 10: ja**, mDNS findet `Google Pixel 10` trotz Fedora-Firewall (Zone ohne Dienst `mdns`) |
+| 3 | Einstellen | 1920 × 1080, 30 Bilder/s, „Einstellen“: Protokoll im Leitstand zeigt `belichtung: fest` und ISO, `fokus: fest`; Vorschau erscheint | **Pixel 10: ja**, in 2,5 s: Belichtung fest 30,0 ms (auf 0,9 Bilddauer begrenzt), ISO 537, Fokus fest 0,33 dpt, Stabilisierung aus; Vorschau 360 × 640 |
+| 4 | Aufnahme 30 s | Start, Stopp: keine Warnung im Leitstand; `aufnahme.json`: Bilder im Video = Zeiten, Bildrate 30,0, keine Lücken, Drift in ppm | **Pixel 10: ja**, 850 Bilder im Video = 850 Zeiten, Abstand 33,339 ms bei jedem Bild (Median = größter), 29,995 Bilder/s, keine Lücke; Uhr: Laufzeit 3,6 ms im WLAN, Streuung 0,34 ms, Drift 6,9 ppm; Zuschnitt Rest ≤ 5,0 ms |
+| 5 | feste Bildrate im Video | `ffprobe` auf `roh/cam0N.mp4`: `r_frame_rate` = `avg_frame_rate` | **Pixel 10: ja** im Rahmen: `30/1` gegen `187500/6251` (29,995; der Sensor taktet 33,339 statt 33,333 ms) |
 | 6 | Bildschirm aus während der Aufnahme | Handy sperren, 30 s, Stopp | |
-| 7 | Hochformat | Handy hochkant: `videos/cam0N.mp4` steht aufrecht | |
+| 7 | Hochformat | Handy hochkant: `videos/cam0N.mp4` steht aufrecht | **Pixel 10: halb** — `roh/` 1920 × 1080 mit Drehung −90° in den Metadaten, `videos/` 1080 × 1920; ob aufrecht oder kopfüber, ist nicht angesehen |
 | 8 | Zwei Handys + Webcam zugleich | Klatschen oder Arm fallen lassen: in `videos/` im selben Bild (± 1) | |
 | 9 | Aufgeräumt | nach dem Einsammeln: App-Info → Speicher klein; nichts in Google Fotos | |
 | 10 | Wenig Licht | Abend, Lampe: Bildrate bleibt 30 (Belichtung höchstens 0,9 Bilddauer, ISO gleicht aus) | |

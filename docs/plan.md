@@ -21,7 +21,7 @@ welcher Reihenfolge und wie weit es ist.
 |---|---|---|
 | **M0 Proben ohne Code** | Blackmagic Camera auf Pixel 10 und Handy 2: REST vom Rechner, Handy als Controller, feste Bildrate, wohin die Dateien gehen; Geräteliste | **offen, Ben am Gerät.** Entscheidet nur noch über M6 (eigene Leitrolle auf dem Handy oder Blackmagic); M1 und M2 hängen nicht mehr daran |
 | **M1 Leitstand + Webcams + Einsammeln** | Protokoll, Kern ohne Oberfläche, Webcams mit festen Reglern, Uhrenabgleich, Einsammeln, Prüfen, Zuschnitt, Fenster | **gebaut 14.12.2026**, an der Laptop-Kamera und mit Attrappen geprüft (unten). Offen: zweite Webcam (USB), Windows |
-| **M2 Android-Agent** | Kotlin-App: Camera2 mit fester Bildrate, Fokus und Belichtung gesperrt, Stabilisierung und Ton aus; Zeit je Bild; UDP-Uhr; HTTP; mDNS; Vordergrunddienst; Speicher nur in der App | **gebaut 14.12.2026: übersetzt, Lint ohne Fehler, Tests auf der JVM, Gegenprobe Python-Leitstand ↔ Kotlin-Agent (Kamera als Attrappe); auf keinem Handy gelaufen.** Prüfliste in `android/README.md` |
+| **M2 Android-Agent** | Kotlin-App: Camera2 mit fester Bildrate, Fokus und Belichtung gesperrt, Stabilisierung und Ton aus; Zeit je Bild; UDP-Uhr; HTTP; mDNS; Vordergrunddienst; Speicher nur in der App | **gebaut 14.12.2026, läuft am Pixel 10:** 30 s in 1920 × 1080 mit 30 Bilder/s, 850 Bilder ohne Lücke, Bildzahl im Video = Zeiten. Offen: Prüfliste 6–10, Handy 2 (`android/README.md`) |
 | **M3 iPhone** | zurückgestellt (Weg C) | — |
 | **M4 Auswertung im Leitstand** | Sports2D/Pose2Sim aus dem Leitstand starten, Bericht je Aufnahme | offen; braucht erst echte Aufnahmen aus M1/M2 |
 | **M6 Handy als Leitgerät** | Rolle Leitgerät in der Kotlin-App (LocalOnlyHotspot, Leitlogik gegen dieselben Beispiele) | offen; nur, wenn Blackmagic Camera (M0) es nicht leistet |
@@ -65,7 +65,8 @@ Kamera). Formate laut `ffmpeg -f v4l2 -list_formats all`: MJPEG und YUYV, höchs
 ## Offen
 
 - Zweite Webcam (USB) und Windows: Regelwerte unter MSMF *ungeprüft*.
-- Fedora-Firewall: Ob mDNS-Antworten der Handys ankommen, ist *ungeprüft* (der Leitstand selbst
-  öffnet keinen Port; Uhr und HTTP gehen vom Leitstand aus).
+- adb zum Pixel: per Kabel brach die USB-Anmeldung ab (Kernel: „Cannot enable. Maybe the USB
+  cable is bad?“, Fehler -71/-110), `adb pair` über WLAN brach mit „protocol fault“ ab
+  (14.12.2026). Installiert wurde über den Browser; ohne adb gibt es kein Logcat.
 - Lizenz für die Veröffentlichung (PySide6 LGPL, zeroconf LGPL, OpenCV Apache-2.0 erlauben
   eine freie Lizenz für den eigenen Code) — Bens Entscheidung, erst vor dem Veröffentlichen.
