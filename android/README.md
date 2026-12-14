@@ -55,7 +55,7 @@ Erst Pixel 10, dann Handy 2. Jede Zeile mit Datum und Ergebnis eintragen.
 | 5 | feste Bildrate im Video | `ffprobe` auf `roh/cam0N.mp4`: `r_frame_rate` = `avg_frame_rate` | **Pixel 10: ja** im Rahmen: `30/1` gegen `187500/6251` (29,995; der Sensor taktet 33,339 statt 33,333 ms) |
 | 6 | Bildschirm aus während der Aufnahme | Handy sperren, 30 s, Stopp | |
 | 7 | Hochformat | Handy hochkant: `videos/cam0N.mp4` steht aufrecht | **Pixel 10: halb** — `roh/` 1920 × 1080 mit Drehung −90° in den Metadaten, `videos/` 1080 × 1920; ob aufrecht oder kopfüber, ist nicht angesehen |
-| 8 | Zwei Handys + Webcam zugleich | Klatschen oder Arm fallen lassen: in `videos/` im selben Bild (± 1) | |
+| 8 | Zwei Handys + Webcam zugleich | Klatschen oder Arm fallen lassen: in `videos/` im selben Bild (± 1) | **Vorstufe, 14.12.2026:** Ben aus dem Fenster mit Laptop-Kamera + Pixel 10, ≈ 11 s: beide ohne Lücke (324 und 327 Bilder), Zuschnitt 322 Bilder, Rest Webcam ≤ 8,1 ms, Pixel ≤ 1,8 ms; ob ein Ereignis im selben Bild liegt, nicht angesehen |
 | 9 | Aufgeräumt | nach dem Einsammeln: App-Info → Speicher klein; nichts in Google Fotos | |
 | 10 | Wenig Licht | Abend, Lampe: Bildrate bleibt 30 (Belichtung höchstens 0,9 Bilddauer, ISO gleicht aus) | |
 
