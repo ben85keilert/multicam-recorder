@@ -74,13 +74,19 @@ def schreiben(quelle: Path, ziel: Path, auswahl: list[int], bildrate: float) -> 
     cap = cv2.VideoCapture(str(quelle))
     if not cap.isOpened():
         raise RuntimeError(f"{quelle} lässt sich nicht lesen")
-    breite = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    hoehe = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    # Größe aus dem ersten Bild: Handy-Videos tragen eine Drehung in den Metadaten, die OpenCV beim
+    # Lesen anwendet; das Ergebnis ist dann hochkant ohne Drehung (tests/test_zuschnitt.py, an einem
+    # erzeugten Video mit -display_rotation 90; an echten Handy-Videos *ungeprüft*).
+    ok, bild = cap.read()
+    if not ok:
+        cap.release()
+        raise RuntimeError(f"{quelle}: kein Bild")
+    hoehe, breite = bild.shape[:2]
     befehl = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24",
               "-s", f"{breite}x{hoehe}", "-framerate", f"{bildrate:g}", "-i", "-",
               *_encoder(), "-an", str(ziel)]
     prozess = subprocess.Popen(befehl, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
-    geschrieben, nummer, bild = 0, -1, None
+    geschrieben, nummer = 0, 0
     try:
         for gesucht in auswahl:
             while nummer < gesucht:

@@ -21,7 +21,7 @@ welcher Reihenfolge und wie weit es ist.
 |---|---|---|
 | **M0 Proben ohne Code** | Blackmagic Camera auf Pixel 10 und Handy 2: REST vom Rechner, Handy als Controller, feste Bildrate, wohin die Dateien gehen; Geräteliste | **offen, Ben am Gerät.** Entscheidet nur noch über M6 (eigene Leitrolle auf dem Handy oder Blackmagic); M1 und M2 hängen nicht mehr daran |
 | **M1 Leitstand + Webcams + Einsammeln** | Protokoll, Kern ohne Oberfläche, Webcams mit festen Reglern, Uhrenabgleich, Einsammeln, Prüfen, Zuschnitt, Fenster | **gebaut 14.12.2026**, an der Laptop-Kamera und mit Attrappen geprüft (unten). Offen: zweite Webcam (USB), Windows |
-| **M2 Android-Agent** | Kotlin-App: Camera2 mit fester Bildrate, Fokus und Belichtung gesperrt, Stabilisierung und Ton aus; Zeit je Bild; UDP-Uhr; HTTP; mDNS; Vordergrunddienst; Speicher nur in der App | in Arbeit |
+| **M2 Android-Agent** | Kotlin-App: Camera2 mit fester Bildrate, Fokus und Belichtung gesperrt, Stabilisierung und Ton aus; Zeit je Bild; UDP-Uhr; HTTP; mDNS; Vordergrunddienst; Speicher nur in der App | **gebaut 14.12.2026: übersetzt, Lint ohne Fehler, Tests auf der JVM, Gegenprobe Python-Leitstand ↔ Kotlin-Agent (Kamera als Attrappe); auf keinem Handy gelaufen.** Prüfliste in `android/README.md` |
 | **M3 iPhone** | zurückgestellt (Weg C) | — |
 | **M4 Auswertung im Leitstand** | Sports2D/Pose2Sim aus dem Leitstand starten, Bericht je Aufnahme | offen; braucht erst echte Aufnahmen aus M1/M2 |
 | **M6 Handy als Leitgerät** | Rolle Leitgerät in der Kotlin-App (LocalOnlyHotspot, Leitlogik gegen dieselben Beispiele) | offen; nur, wenn Blackmagic Camera (M0) es nicht leistet |
@@ -54,6 +54,13 @@ Kamera). Formate laut `ffmpeg -f v4l2 -list_formats all`: MJPEG und YUYV, höchs
   und zwei Attrappen (eine mit 200 ppm Drift und 29,9 Bilder/s), Fenster ohne Bildschirm.
 - mDNS: Attrappe im WLAN angekündigt, vom Leitstand gefunden, Versatz auf 13 µs getroffen
   (Laufzeit 187 µs, gleicher Rechner).
+- Android, auf der JVM (`./gradlew testDebugUnitTest`): Protokoll gegen dieselben Beispiele,
+  ganzer Ablauf über den echten HTTP-Server und die echte UDP-Uhr mit Kamera-Attrappe.
+- Gegenprobe 14.12.2026 (einmalig, nicht im Repo): Python-`AgentKamera` gegen den
+  Kotlin-Agenten auf der JVM — Info, Einstellen, Versatz (5 s auf 6 µs), Start, Zustand
+  „wartet“, Stopp, Einsammeln mit Prüfsumme, Löschen.
+- Gedrehte Videos (Hochformat vom Handy): erzeugtes Video mit `-display_rotation 90` wird
+  hochkant zugeschnitten (`tests/test_zuschnitt.py`).
 
 ## Offen
 
