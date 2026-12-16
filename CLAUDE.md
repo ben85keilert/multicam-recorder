@@ -1,7 +1,7 @@
 # CLAUDE.md — multicam-recorder
 
 Leitstand (Python, PySide6) und Android-Kamera-Agent (Kotlin) für Aufnahmen mit mehreren
-Kameras, offline. **Privat.** Aufbau: `README.md`; Plan, Entscheidungen, Stand: `docs/plan.md`;
+Kameras, offline. **Öffentlich.** Aufbau: `README.md`; Plan, Entscheidungen, Stand: `docs/plan.md`;
 Protokoll: `protokoll/vertrag.md`.
 
 ## Befehle

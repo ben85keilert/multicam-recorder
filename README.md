@@ -5,7 +5,7 @@ WLAN —, gesteuert von einem Leitstand unter Linux oder Windows, **offline**. D
 mit der Zeit jedes Bildes beim Leitstand und werden auf ein gemeinsames Bildraster
 zugeschnitten, so dass Pose2Sim sie ohne eigenen Abgleich nehmen kann.
 
-**Privat.** Öffentlich erst, wenn es unkritisch ist (Ben, 14.12.2026). Herkunft und
+**Öffentlich** (Ben, 16.12.2026). Herkunft und
 Begründung: Machbarkeitsanalyse in simulation-research, `mocap/mehrkamera/machbarkeit-app.md`.
 Plan und Stand: [`docs/plan.md`](docs/plan.md).
 
