@@ -45,6 +45,7 @@ nicht kommerziell, brauchen NVIDIA; simulation-research `mocap/README.md`, „En
 | Repo | `multicam-recorder`, privat; öffentlich erst, wenn unkritisch | Ben, 14.12.2026 |
 | Uhr | Das Leitgerät misst den Versatz zum Agenten, der Agent rechnet nichts um | Claude, 14.12.2026, `protokoll/vertrag.md` (*Deutung*: Agent bleibt klein, Leitlogik einmal je Leitgerät) |
 | Ablage | `roh/` unverändert, `videos/` auf ein gemeinsames Raster zugeschnitten (Pose2Sim) | Claude, 14.12.2026, `protokoll/vertrag.md` |
+| Draußen, ohne Rechner | vorerst nicht; grundsätzlich draußen aufnehmen können. Erst der Laptop draußen (M6a), das Handy als Leitgerät (M6) bleibt zurückgestellt | Ben, 16.12.2026 („ersteinmal nicht, grundsätzlich möchte ich aber draußen aufnehmen können“) |
 
 ## Schritte
 
@@ -57,7 +58,8 @@ nicht kommerziell, brauchen NVIDIA; simulation-research `mocap/README.md`, „En
 | **M2b Agent fertig für Pose2Sim** (neu 16.12.2026) | Fokus fest auf einen vorgegebenen Wert (`fokus: "fest"`, bisher nur `"messen_dann_fest"`); wenig Licht (Prüfliste 10); Wahl der Kamera im Fenster | offen. *Deutung:* Die Optik wird je Handy einmal kalibriert; ändert sich der Fokus von Sitzung zu Sitzung, ändert sich die Brennweite ein wenig mit, und die Kalibrierung passt nicht mehr. Darum vor M4a |
 | **M4a Kalibrieren** (neu 16.12.2026) | Im Leitstand ein Ablauf „Kalibrieren“: Optik je Handy einmal (ChArUco-Tafel vor der Kamera bewegen), Lage der Kameras bei jedem Aufbau; Ablage im Ordnerbau von Pose2Sim (`calibration/intrinsics`, `…/extrinsics`) | offen. Pose2Sim 0.10.50 kennt `board_type = 'charuco'` oder `'chess'` und `extrinsics_method = 'scene'`, `'chess_static'` oder `'charuco_static'` (`Config.toml` Zeilen 155 und 166 in `~/.venvs/mocap`). Fehlte bisher im Plan |
 | **M4b Auswertung im Leitstand** | Pose2Sim (und Sports2D für eine Kamera) aus dem Leitstand starten: Projektordner mit `Config.toml` (`frame_rate` fest, Abgleich aus, weil die Videos schon auf einem Raster liegen), Bericht je Aufnahme | offen. Pose2Sim 0.10.50 und OpenSim 4.6 liegen schon in `~/.venvs/mocap` (`ls site-packages`, 16.12.2026); der Leitstand ruft es dort als eigenen Prozess auf |
-| **M6 Handy als Leitgerät** | Rolle Leitgerät in der Kotlin-App (LocalOnlyHotspot, Leitlogik gegen dieselben Beispiele) | offen; nur, wenn Blackmagic Camera (M0) es nicht leistet **und** es Aufnahmen ohne Rechner gibt (draußen, Behandlungsraum ohne PC). Ausgewertet wird ohnehin am Rechner; 2–4 Sitzungen (Machbarkeit, Abschnitt 8, *Augenmaß*) |
+| **M6 Handy als Leitgerät** | Rolle Leitgerät in der Kotlin-App (LocalOnlyHotspot, Leitlogik gegen dieselben Beispiele) | **zurückgestellt** (Ben, 16.12.2026: vorerst keine Aufnahmen ohne Rechner). Wieder aufnehmen, wenn draußen ohne Laptop gefilmt werden soll und Blackmagic Camera (M0) es nicht leistet. 2–4 Sitzungen (Machbarkeit, Abschnitt 8, *Augenmaß*) |
+| **M6a Draußen mit dem Laptop** (neu 16.12.2026) | Ohne Router: der Laptop öffnet selbst ein WLAN (`nmcli device wifi hotspot`, NetworkManager 1.56.1; die WLAN-Karte kann den Modus `AP` laut `iw list`), oder ein Handy öffnet einen Hotspot und Laptop wie zweites Handy treten bei. Prüfen: findet mDNS die Handys darin, bleibt das WLAN ohne Internet verbunden, wenn Mobilfunk an ist (Machbarkeit, Abschnitt 10), läuft der Akku des Laptops eine Sitzung lang | offen; *ungeprüft*, ob es ohne Änderung am Code geht. Eine Probe, kein Bau. Licht ist draußen kein Problem (Prüfliste 10), eher Gegenlicht und wechselnde Sonne bei gesperrter Belichtung |
 | **M7 Ton und Gesicht** (neu 16.12.2026) | Für Erklärvideos: Ton am Leitgerät mit Zeit (Mikrofon des Laptops, gegen dieselbe Uhr), dritte Kamera nah am Gesicht für Face Landmark Link → Faceit | offen; erst, wenn Erklärvideos anstehen |
 
 ## Reihenfolge ab 16.12.2026 (Vorschlag, von Ben nicht entschieden)
@@ -77,7 +79,8 @@ Erkennung (Ziel 3) und Figur (Ziel 4) wirklich fehlt.
    Tablet), Unterschied ansehen. Daraus die Entscheidung zu Ziel 3.
 6. In simulation-research: Übertragung erweitern (Beine, Becken, `arm_drei`), Figur nur dort
    ändern, wo die echte Bewegung es zeigt (Ziel 4).
-7. Danach, je nach Bedarf: M7 (Erklärvideos), M6.
+7. Danach, je nach Bedarf: M6a (Probe draußen mit dem Laptop), M7 (Erklärvideos).
+   M6 bleibt zurückgestellt (Ben, 16.12.2026).
 
 **Was Ben unabhängig davon tun kann:** M0 (Blackmagic Camera, eine Sitzung am Gerät) — sie
 entscheidet, ob M6 überhaupt gebaut wird.
