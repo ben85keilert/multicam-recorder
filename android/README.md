@@ -30,6 +30,36 @@ Ohne adb: die APK aufs Handy bringen und dort öffnen. Beim ersten Start fragt d
 Kamera und Benachrichtigungen; danach läuft der Agent als Dienst (Benachrichtigung
 „Multicam-Agent bereit“) und zeigt groß `IP:8765` für den Leitstand.
 
+## Aktualisieren
+
+Die App holt neue Versionen selbst aus den Releases dieses Repos auf GitHub (Ben, 16.12.2026).
+
+- **Veröffentlichen (Ben):** `android/veroeffentlichen.sh 0.2.0` — nur von gepushtem `main`;
+  prüft auf der JVM, baut, legt Tag `v0.2.0` und das Release mit `multicam-agent.apk` und
+  `aktualisierung.json` (`version_code`, `version_name`, `sha256`) an.
+- **Suchen:** 30 s nach dem Start des Agenten und dann alle 6 Stunden, dazu der Knopf „Nach Update
+  suchen“. Gefragt wird `api.github.com/repos/ben85keilert/multicam-recorder/releases/latest`
+  ohne Anmeldung (das Repo ist öffentlich). Neuer ist ein Release, wenn sein `version_code` größer
+  ist als der der App.
+- **Installieren** nur, wenn keine Aufnahme läuft oder wartet und der Leitstand seit 15 min nichts
+  gefragt hat (von Hand: nur keine Aufnahme). Die Prüfsumme muss stimmen; Android selbst nimmt das
+  Update nur mit demselben Schlüssel an.
+- **Ohne Rückfrage** geht es laut Android-Doku (`PackageInstaller.SessionParams.setRequireUserAction`)
+  nur, wenn die App sich selbst aktualisiert, „Unbekannte Apps installieren“ für sie erlaubt ist,
+  `UPDATE_PACKAGES_WITHOUT_USER_ACTION` im Manifest steht und `targetSdk` neu genug ist (Android 16:
+  ab 34; hier 36). Fragt Android doch nach, kommt eine Benachrichtigung zum Antippen. Einmal je
+  Handy: Knopf „Updates erlauben“ in der App.
+- **Danach** ist der Agent aus: Den Kamera-Dienst darf nur die sichtbare App starten
+  (`AgentDienst.kt`). Eine Benachrichtigung „aktualisiert, antippen“ öffnet die App, die ihn startet.
+- **Versionsnummer** = Zahl der Commits (`git rev-list --count HEAD`), `versionName` = `dev-<Zahl>`
+  oder die Version des Releases. Ein Bau vom Rechner ist damit nie älter als das Release davor.
+- **Schlüssel:** `~/.android/multicam-agent.jks` und `~/.android/multicam-agent.properties`
+  (angelegt 16.12.2026, nicht im Repo, Regel 1). Debug- und Release-Bau signieren damit, sonst passen
+  Bau vom Rechner und Release nicht zueinander. **Geht der Schlüssel verloren, nimmt kein Handy mehr
+  ein Update an**; dann einmal deinstallieren. Darum beide Dateien sichern (außerhalb des Rechners).
+- **Stand 16.12.2026:** gebaut und auf der JVM geprüft (`AktualisierungTest`); an keinem Handy
+  gelaufen, kein Release angelegt. Prüfliste 13.
+
 ## Aufbau
 
 | Datei | Was |
@@ -41,7 +71,9 @@ Kamera und Benachrichtigungen; danach läuft der Agent als Dienst (Benachrichtig
 | `Agent.kt` | Zustände und Befehle; Schnittstelle `Kamera` (JVM-prüfbar mit Attrappe) |
 | `Kamera2.kt` | Camera2 + MediaRecorder: Einstellen, Sperren, Aufnahme, Zeit je Bild, Vorschau |
 | `AgentDienst.kt` | Vordergrunddienst „camera“, Wach- und WLAN-Sperre, mDNS-Ankündigung |
-| `MainActivity.kt` | ein Bildschirm: Name, Adresse, Zustand, Vorschau |
+| `MainActivity.kt` | ein Bildschirm: Name, Adresse, Zustand, Vorschau, Stand des Updates |
+| `Aktualisierung.kt` | Release lesen, Version vergleichen, Prüfsumme, wann installiert werden darf (JVM-prüfbar) |
+| `Selbstaktualisierung.kt` | Suchen, Laden, Installieren über den PackageInstaller; Benachrichtigungen |
 
 Uhr des Agenten: die Uhr der Sensorzeit — `elapsedRealtimeNanos` bei Zeitquelle `REALTIME`,
 sonst `System.nanoTime` (*ungeprüft*, ob das bei `UNKNOWN` stimmt; der Leitstand warnt dann).
@@ -63,6 +95,7 @@ Erst Pixel 10, dann Handy 2. Jede Zeile mit Datum und Ergebnis eintragen.
 | 9 | Aufgeräumt | nach dem Einsammeln: App-Info → Speicher klein; nichts in Google Fotos | **Pixel 10 + Xiaomi, 14.12.2026 abends: ja.** App-Info → Speicher: Pixel 1,10 MB, Xiaomi 3,64 MB (Angabe Ben); in Google Fotos und der Xiaomi-Galerie nichts. **Vorbefund, behoben:** Auf dem Pixel lagen noch `2026-12-14_181143.mp4` (0 Byte) und `…_zeiten.csv` (nur Kopf), Reste einer Aufnahme um 18:11, die nicht eingesammelt wurde; der Leitstand räumte abgebrochene Aufnahmen nicht ab. Seitdem löscht er bei misslungenem Start die Dateien gleich, und vor dem Einstellen und nach dem Einsammeln leere Reste auf allen Handys; Aufnahmen mit Bildern meldet er nur (`Sitzung.reste_abraeumen`, `tests/test_reste.py`). Xiaomi leer |
 | 10 | Wenig Licht | Abend, Lampe: Bildrate bleibt 30 (Belichtung höchstens 0,9 Bilddauer, ISO gleicht aus) | **Pixel 10 + Xiaomi, 14.12.2026, spätabends (Raum dunkel, eine Lampe, nicht im Bild): Bildrate ja, Bild nein.** Pixel 848, Xiaomi 850 Bilder ohne Lücke, Abstand fest 33,34 und 33,316 ms; Belichtung bei beiden 30,0 ms (Grenze 0,9 Bilddauer). Aber praktisch schwarz: Helligkeit je Bild Pixel 1,1–1,8, Xiaomi 3,7–4,7 von 255, hellster Bildpunkt 16 und 15. Xiaomi am Anschlag ISO 6400; **das Pixel nur ISO 537** — derselbe Wert wie bei der ersten Probe (30 ms), also nimmt die Automatik des Pixel bei 30 ms offenbar nicht mehr als 537 (*Deutung, ungeprüft*: Rest der Verstärkung über `CONTROL_POST_RAW_SENSITIVITY_BOOST` oder digital, das beim Sperren mit `AE_MODE_OFF` verloren geht; `SENSOR_INFO_SENSITIVITY_RANGE` und `SENSOR_MAX_ANALOG_SENSITIVITY` des Pixel nicht ausgelesen). Folge für Aufnahmen: Licht wie bei Tag oder Lampen nötig. **16.12.2026 gebaut, am Gerät offen:** Beim Sperren übernimmt der Agent jetzt auch die Verstärkung nach dem Sensor (`CONTROL_POST_RAW_SENSITIVITY_BOOST`; wirkt laut Android-Doku nur, wenn AE oder `CONTROL_MODE` aus ist, hier AE aus) und meldet in `diagnose` die Bereiche von ISO und Boost und die Werte vor und nach dem Sperren. Nochmal prüfen: gleicher Raum, Antwort auf „Einstellen“ im Protokoll des Leitstands (`boost`, `diagnose`) und Helligkeit im Video |
 | 11 | Fokus fest | Person am Platz, Fokus „messen und merken“, Einstellen: Protokoll zeigt „Fokus … gemerkt“ und `fokus_kalibrierung`. Dann Person weg, Fokus „gemerkten Wert nehmen“, Einstellen: `fokus_dioptrien` gleich, `diagnose.fokus_quelle` = `vorgegeben`, `diagnose.gesperrt.fokus` gleich; Vorschau scharf, wenn die Person zurückkommt. Am Xiaomi zusätzlich ansehen, ob 5,5 (Punkt 3) scharf ist | offen (gebaut 16.12.2026, nur auf der JVM geprüft) |
+| 13 | Update | App mit `dev`-Version installiert; Ben legt ein Release an (`veroeffentlichen.sh`), dessen Nummer höher ist; in der App „Updates erlauben“, dann „Nach Update suchen“: Stand zeigt „installiere …“, App ist danach die neue Version (Zeile unten in der App), Benachrichtigung „aktualisiert“. Fragt Android nach? Am Xiaomi ebenso | offen (gebaut 16.12.2026) |
 
 ## Bekannte Grenzen
 

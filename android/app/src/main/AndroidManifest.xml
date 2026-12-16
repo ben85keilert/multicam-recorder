@@ -14,6 +14,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <!-- Selbst aktualisieren aus den Releases auf GitHub (README „Aktualisieren“) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <!-- Aufnahmen bleiben in der App (filesDir): keine Sicherung in die Cloud, kein Umzug aufs
          neue Gerät (Machbarkeit, Abschnitt 6.1). -->
@@ -41,5 +44,21 @@
             android:name=".AgentDienst"
             android:exported="false"
             android:foregroundServiceType="camera" />
+
+        <receiver
+            android:name=".Selbstaktualisierung$Ergebnis"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="io.github.ben85keilert.multicam.INSTALLIERT" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".Selbstaktualisierung$NachUpdate"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

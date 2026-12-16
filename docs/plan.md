@@ -44,6 +44,7 @@ nicht kommerziell, brauchen NVIDIA; simulation-research `mocap/README.md`, „En
 | Leitstand | Python 3.12, PySide6 (LGPL), OpenCV, python-zeroconf (LGPL) | Machbarkeit, Abschnitt 4.1; Ben kennt PySide6 |
 | Repo | `multicam-recorder`, öffentlich; vorher Verlauf bereinigt (Mail von GitHub statt der eigenen, Paket `io.github.ben85keilert.multicam`) | Ben, 14.12.2026 (privat), 16.12.2026 (öffentlich) |
 | Uhr | Das Leitgerät misst den Versatz zum Agenten, der Agent rechnet nichts um | Claude, 14.12.2026, `protokoll/vertrag.md` (*Deutung*: Agent bleibt klein, Leitlogik einmal je Leitgerät) |
+| Updates der App | holt Releases selbst von GitHub (öffentliches Repo, ohne Token), installiert über den PackageInstaller; Releases legt Ben mit `android/veroeffentlichen.sh` an; eigener Schlüssel `~/.android/multicam-agent.jks` | Ben, 16.12.2026 (Wunsch), Weg A nach dem Veröffentlichen des Repos; `android/README.md`, „Aktualisieren“ |
 | Ablage | `roh/` unverändert, `videos/` auf ein gemeinsames Raster zugeschnitten (Pose2Sim) | Claude, 14.12.2026, `protokoll/vertrag.md` |
 | Draußen, ohne Rechner | vorerst nicht; grundsätzlich draußen aufnehmen können. Erst der Laptop draußen (M6a), das Handy als Leitgerät (M6) bleibt zurückgestellt | Ben, 16.12.2026 („ersteinmal nicht, grundsätzlich möchte ich aber draußen aufnehmen können“) |
 

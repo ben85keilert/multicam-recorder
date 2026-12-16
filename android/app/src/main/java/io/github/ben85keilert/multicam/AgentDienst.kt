@@ -55,6 +55,19 @@ class AgentDienst : Service() {
     private var gruppe: WifiManager.MulticastLock? = null
     @Volatile var startFehler: String? = null
         private set
+    @Volatile private var letzteAnfrageMs = 0L
+    private val wecker = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /** Beim Start und alle 6 Stunden nach einem Update suchen (README „Aktualisieren“). */
+    private val suchen = object : Runnable {
+        override fun run() {
+            Selbstaktualisierung.suchen(this@AgentDienst) { darfAktualisieren() }
+            wecker.postDelayed(this, 6 * 3600_000L)
+        }
+    }
+
+    fun darfAktualisieren(): Boolean = Aktualisierung.darfJetzt(
+        agent.zustand(), android.os.SystemClock.elapsedRealtime() - letzteAnfrageMs)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -114,8 +127,13 @@ class AgentDienst : Service() {
                     .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 }?.div(100.0)
             },
         )
-        http = HttpServer(Protokoll.HTTP_PORT) { agent.bearbeiten(it) }.also { it.starten() }
+        letzteAnfrageMs = android.os.SystemClock.elapsedRealtime() - 3600_000L
+        http = HttpServer(Protokoll.HTTP_PORT) {
+            letzteAnfrageMs = android.os.SystemClock.elapsedRealtime()
+            agent.bearbeiten(it)
+        }.also { it.starten() }
         ankuendigen(udp.gebundenerPort)
+        wecker.postDelayed(suchen, 30_000L)  // erst, wenn das WLAN sicher steht
     }
 
     private fun ankuendigen(udpPort: Int) {
@@ -143,6 +161,7 @@ class AgentDienst : Service() {
 
     override fun onDestroy() {
         laufend = null
+        wecker.removeCallbacks(suchen)
         ankuendigung?.let { runCatching { nsd?.unregisterService(it) } }
         http?.beenden()
         uhr?.beenden()

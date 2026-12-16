@@ -25,6 +25,8 @@ class MainActivity : Activity() {
     private lateinit var adresse: TextView
     private lateinit var vorschau: ImageView
     private lateinit var knopf: Button
+    private lateinit var update: TextView
+    private lateinit var updateKnopf: Button
     private val takt = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -50,7 +52,9 @@ class MainActivity : Activity() {
         status = TextView(this).apply { textSize = 16f }
         vorschau = ImageView(this).apply { adjustViewBounds = true }
         knopf = Button(this).apply { setOnClickListener { umschalten() } }
-        listOf(name, merken, adresse, status, knopf, vorschau).forEach { spalte.addView(it) }
+        update = TextView(this).apply { textSize = 14f }
+        updateKnopf = Button(this).apply { setOnClickListener { updateSuchen() } }
+        listOf(name, merken, adresse, status, knopf, vorschau, update, updateKnopf).forEach { spalte.addView(it) }
         setContentView(spalte)
     }
 
@@ -82,6 +86,17 @@ class MainActivity : Activity() {
         startForegroundService(Intent(this, AgentDienst::class.java))
     }
 
+    /** Von Hand: sofort, aber nie während einer Aufnahme. */
+    private fun updateSuchen() {
+        if (!Selbstaktualisierung.darfInstallieren(this)) {
+            Selbstaktualisierung.erlaubnisOeffnen(this)
+            return
+        }
+        Selbstaktualisierung.suchen(this) {
+            runCatching { AgentDienst.laufend?.agent?.zustand() }.getOrNull() !in setOf("wartet", "aufnahme")
+        }
+    }
+
     private fun umschalten() {
         if (AgentDienst.laufend != null) stopService(Intent(this, AgentDienst::class.java))
         else if (erlaubnisseFehlen().isEmpty()) dienstStarten()
@@ -109,6 +124,9 @@ class MainActivity : Activity() {
                 val jpeg = runCatching { d.kamera.vorschauJpeg() }.getOrNull()
                 if (jpeg != null) vorschau.setImageBitmap(BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size))
             }
+            update.text = "App ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}). Update: ${Selbstaktualisierung.stand}"
+            updateKnopf.text = if (Selbstaktualisierung.darfInstallieren(this@MainActivity))
+                "Nach Update suchen" else "Updates erlauben („Unbekannte Apps installieren“)"
             takt.postDelayed(this, 500)
         }
     }

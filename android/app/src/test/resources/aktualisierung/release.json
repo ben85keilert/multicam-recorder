@@ -1,0 +1,10 @@
+{
+  "tag_name": "v0.2.0",
+  "name": "Multicam-Agent 0.2.0",
+  "assets": [
+    {"name": "multicam-agent.apk", "size": 967994,
+     "browser_download_url": "https://github.com/ben85keilert/multicam-recorder/releases/download/v0.2.0/multicam-agent.apk"},
+    {"name": "aktualisierung.json", "size": 120,
+     "browser_download_url": "https://github.com/ben85keilert/multicam-recorder/releases/download/v0.2.0/aktualisierung.json"}
+  ]
+}
