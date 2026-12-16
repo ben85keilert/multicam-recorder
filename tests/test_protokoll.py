@@ -13,6 +13,7 @@ def test_beispiele_halten_den_vertrag(beispiele):
     p.info_pruefen(lade(beispiele, "info.json"))
     p.zustand_pruefen(lade(beispiele, "zustand.json"))
     p.einstellen_pruefen(lade(beispiele, "einstellen.json"))
+    assert p.einstellen_pruefen(lade(beispiele, "einstellen_fokus_fest.json"))["fokus_dioptrien"] == 0.33
     p.antwort_pruefen(lade(beispiele, "einstellen_antwort.json"))
     p.start_pruefen(lade(beispiele, "start.json"))
     p.antwort_pruefen(lade(beispiele, "stop_antwort.json"))
@@ -51,3 +52,15 @@ def test_dateinamen_werden_abgewiesen(name):
 def test_wahrheitswert_ist_keine_zahl():
     with pytest.raises(p.ProtokollFehler):
         p.start_pruefen({"aufnahme_id": "a", "start_ns": True})
+
+
+@pytest.mark.parametrize("aenderung", [{"fokus_dioptrien": None}, {"fokus_dioptrien": -0.1},
+                                       {"fokus_dioptrien": "0.3"}, {"fokus_dioptrien": True},
+                                       {"fokus_dioptrien": float("nan")}])
+def test_fokus_fest_braucht_einen_wert(beispiele, aenderung):
+    e = lade(beispiele, "einstellen_fokus_fest.json")
+    e.update(aenderung)
+    if e["fokus_dioptrien"] is None:
+        del e["fokus_dioptrien"]
+    with pytest.raises(p.ProtokollFehler):
+        p.einstellen_pruefen(e)

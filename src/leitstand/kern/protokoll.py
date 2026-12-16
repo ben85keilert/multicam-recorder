@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 import re
 import struct
 from dataclasses import dataclass
@@ -107,6 +108,10 @@ def einstellen_pruefen(e: dict) -> dict:
     for feld in ("fokus", "belichtung"):
         if e[feld] not in FEST_ODER_MESSEN:
             raise ProtokollFehler(f"einstellen: {feld}={e[feld]!r}")
+    if e["fokus"] == "fest":
+        _verlangt(e, {"fokus_dioptrien": (int, float)}, "einstellen")
+        if not math.isfinite(e["fokus_dioptrien"]) or e["fokus_dioptrien"] < 0:
+            raise ProtokollFehler(f"einstellen: fokus_dioptrien={e['fokus_dioptrien']!r}")
     return e
 
 

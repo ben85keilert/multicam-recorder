@@ -54,7 +54,7 @@ und `{"ok": false, "fehler": "<Text>"}`.
 
 | Weg | Wozu | Beispiel |
 |---|---|---|
-| `GET /v1/info` | Gerät, Kameras, Fähigkeiten | `info.json` |
+| `GET /v1/info` | Gerät, Kameras, Fähigkeiten (je Kamera auch `fokus_kalibrierung`, `fokus_naechster`; der Leitstand verlangt sie nicht) | `info.json` |
 | `GET /v1/zustand` | Zustand, laufende Aufnahme, Bilder, Akku | `zustand.json` |
 | `POST /v1/einstellen` | Kamera wählen und festlegen | `einstellen.json` → `einstellen_antwort.json` |
 | `POST /v1/start` | Aufnahme zur Zeit `start_ns` (Uhr des Agenten) | `start.json` → `ok.json` |
@@ -70,9 +70,18 @@ wartet auf Start) · `wartet` (Start angenommen, Zeitpunkt nicht erreicht) · `a
 
 **Einstellen:** `fokus` und `belichtung` sind `"fest"` (mit `fokus_dioptrien` bzw.
 `belichtung_ns`/`iso`) oder `"messen_dann_fest"` (kurz automatisch, dann gesperrt).
+`fokus_dioptrien` ist eine Zahl ≥ 0 (`einstellen_fokus_fest.json`), 0 = unendlich, in der Einheit,
+die `fokus_kalibrierung` in `info` nennt: `APPROXIMATE` und `CALIBRATED` in Dioptrien (1/m),
+`UNCALIBRATED` ohne physikalische Einheit (Android-Doku zu
+`LENS_INFO_FOCUS_DISTANCE_CALIBRATION`). Der Agent begrenzt den Wert auf `[0, fokus_naechster]`.
+Ein fester Fokus dient der Kalibrierung: Der Leitstand misst ihn einmal je Gerät, merkt ihn sich
+und gibt ihn danach vor (`src/leitstand/kern/fokus.py`). `belichtung: "fest"` ist noch nicht gebaut.
 Stabilisierung ist immer aus, Ton immer aus (MediaRecorder fügt sonst Bilder ein, um den Ton zu
 treffen; OpenCamera-Sensors, zitiert in simulation-research `mocap/mehrkamera/klassisch.md`,
-Abschnitt 2, Tafel „Klatschen, Ton“). Die Antwort nennt, was tatsächlich gilt.
+Abschnitt 2, Tafel „Klatschen, Ton“). Die Antwort nennt, was tatsächlich gilt. Freiwillig darf sie
+mehr nennen: `boost` (Verstärkung nach dem Sensor, ISO-Einheiten/100, Android `CONTROL_POST_RAW_SENSITIVITY_BOOST`)
+und `diagnose` (Bereiche des Sensors, Werte der Automatik, Werte nach dem Sperren; Aufbau nicht
+festgelegt, nur zum Nachsehen). Der Leitstand legt beides unverändert in `aufnahme.json` ab.
 
 **Start:** `start_ns` liegt mindestens 1 s in der Zukunft (Uhr des Agenten). Liegt er in der
 Vergangenheit, antwortet der Agent mit Fehler und nimmt nicht auf.

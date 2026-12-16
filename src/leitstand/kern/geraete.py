@@ -21,6 +21,9 @@ class Einstellung:
     bitrate: int = 20_000_000
     fokus: str = "messen_dann_fest"
     belichtung: str = "messen_dann_fest"
+    # bei fokus = "fest": je Kamera (Kamera.fokus_schluessel) der Wert für fokus_dioptrien,
+    # in der Einheit des Geräts (info: fokus_kalibrierung); siehe kern/fokus.py
+    fokus_werte: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -50,6 +53,14 @@ class Kamera(abc.ABC):
 
     @abc.abstractmethod
     def einstellen(self, e: Einstellung) -> dict: ...
+
+    def fokus_schluessel(self) -> str | None:
+        """Unter diesem Namen merkt sich der Leitstand den Fokus (kern/fokus.py); None = nicht stellbar."""
+        return None
+
+    def kamera_info(self) -> dict:
+        """Fähigkeiten der gewählten Kamera, wie der Agent sie in `info` meldet; leer bei Webcams."""
+        return {}
 
     def uhr_vorher(self) -> None:
         """Uhrversatz vor dem Start messen (Agenten); Webcams teilen die Uhr des Leitstands."""
@@ -108,22 +119,31 @@ class AgentKamera(Kamera):
     def schluessel(self) -> str:
         return f"agent:{self.agent.host}:{self.agent.port}"
 
+    def fokus_schluessel(self) -> str:
+        return f"{self.name}/{self.kamera_id}"
+
+    def kamera_info(self) -> dict:
+        return next((k for k in self._info["kameras"] if k["id"] == self.kamera_id), {})
+
     def beschreibung(self) -> dict:
         g = self._info["geraet"]
         return {"art": self.art, "name": self.name, "adresse": f"{self.agent.host}:{self.agent.port}",
                 "geraet": g, "kameras": self._info["kameras"]}
 
     def zeitquelle(self) -> str:
-        for k in self._info["kameras"]:
-            if k["id"] == self.kamera_id:
-                return k.get("zeitquelle", "?")
-        return "?"
+        return self.kamera_info().get("zeitquelle", "?")
 
     def einstellen(self, e: Einstellung) -> dict:
-        self.einstellung_ist = self.agent.einstellen({
-            "kamera": self.kamera_id, "breite": e.breite, "hoehe": e.hoehe,
-            "bildrate": e.bildrate, "bitrate": e.bitrate,
-            "fokus": e.fokus, "belichtung": e.belichtung})
+        befehl = {"kamera": self.kamera_id, "breite": e.breite, "hoehe": e.hoehe,
+                  "bildrate": e.bildrate, "bitrate": e.bitrate,
+                  "fokus": e.fokus, "belichtung": e.belichtung}
+        if e.fokus == "fest":
+            wert = e.fokus_werte.get(self.fokus_schluessel())
+            if wert is None:
+                raise RuntimeError("kein gemerkter Fokus — erst einmal mit „Fokus messen und merken“ "
+                                   "einstellen")
+            befehl["fokus_dioptrien"] = wert
+        self.einstellung_ist = self.agent.einstellen(befehl)
         return self.einstellung_ist
 
     def uhr_vorher(self) -> None:

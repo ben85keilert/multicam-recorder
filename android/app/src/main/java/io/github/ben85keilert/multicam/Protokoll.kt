@@ -62,6 +62,8 @@ object Protokoll {
         val bitrate: Int,
         val fokus: String,
         val belichtung: String,
+        /** Nur bei fokus = "fest": Wert für LENS_FOCUS_DISTANCE, Einheit nach `fokus_kalibrierung`. */
+        val fokusDioptrien: Double? = null,
     )
 
     data class Start(val aufnahmeId: String, val startNs: Long)
@@ -83,6 +85,15 @@ object Protokoll {
         }
     }
 
+    private fun JSONObject.zahl(feld: String): Double {
+        if (!has(feld)) throw Fehler("Feld $feld fehlt")
+        val w = get(feld)
+        if (w !is Number) throw Fehler("$feld ist keine Zahl")
+        val d = w.toDouble()
+        if (d.isNaN() || d.isInfinite()) throw Fehler("$feld ist keine endliche Zahl")
+        return d
+    }
+
     fun einstellenLesen(j: JSONObject): Einstellung {
         val e = Einstellung(
             kamera = j.text("kamera"),
@@ -92,7 +103,9 @@ object Protokoll {
             bitrate = if (j.has("bitrate")) j.ganz("bitrate").toInt() else 20_000_000,
             fokus = j.text("fokus"),
             belichtung = j.text("belichtung"),
+            fokusDioptrien = if (j.optString("fokus") == "fest") j.zahl("fokus_dioptrien") else null,
         )
+        if (e.fokusDioptrien != null && e.fokusDioptrien < 0) throw Fehler("fokus_dioptrien < 0")
         if (e.fokus !in FEST_ODER_MESSEN) throw Fehler("fokus=${e.fokus}")
         if (e.belichtung !in FEST_ODER_MESSEN) throw Fehler("belichtung=${e.belichtung}")
         if (e.breite <= 0 || e.hoehe <= 0 || e.bildrate <= 0) throw Fehler("Größe oder Bildrate ungültig")
@@ -120,6 +133,10 @@ object Protokoll {
         val stabilisierungAbschaltbar: Boolean,
         val fokusFestMoeglich: Boolean,
         val formate: List<Format>,
+        /** LENS_INFO_FOCUS_DISTANCE_CALIBRATION: UNCALIBRATED, APPROXIMATE oder CALIBRATED. */
+        val fokusKalibrierung: String = "UNCALIBRATED",
+        /** LENS_INFO_MINIMUM_FOCUS_DISTANCE, nächster Fokus in derselben Einheit; 0 = Fixfokus. */
+        val fokusNaechster: Double = 0.0,
     )
 
     data class GeraetInfo(val name: String, val hersteller: String, val modell: String, val android: Int)
@@ -137,6 +154,8 @@ object Protokoll {
                 .put("zeitquelle", k.zeitquelle)
                 .put("stabilisierung_abschaltbar", k.stabilisierungAbschaltbar)
                 .put("fokus_fest_moeglich", k.fokusFestMoeglich)
+                .put("fokus_kalibrierung", k.fokusKalibrierung)
+                .put("fokus_naechster", k.fokusNaechster)
                 .put("formate", formate))
         }
         return JSONObject()

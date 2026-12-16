@@ -38,6 +38,18 @@ class ProtokollTest {
         assertThrows(Protokoll.Fehler::class.java) {
             Protokoll.einstellenLesen(json("einstellen.json").put("fokus", "auto"))
         }
+        val fest = Protokoll.einstellenLesen(json("einstellen_fokus_fest.json"))
+        assertEquals("fest", fest.fokus)
+        assertEquals(0.33, fest.fokusDioptrien!!, 1e-9)
+        assertThrows("fest ohne Wert", Protokoll.Fehler::class.java) {
+            Protokoll.einstellenLesen(json("einstellen_fokus_fest.json").apply { remove("fokus_dioptrien") })
+        }
+        assertThrows("negativ", Protokoll.Fehler::class.java) {
+            Protokoll.einstellenLesen(json("einstellen_fokus_fest.json").put("fokus_dioptrien", -1))
+        }
+        assertThrows("Text", Protokoll.Fehler::class.java) {
+            Protokoll.einstellenLesen(json("einstellen_fokus_fest.json").put("fokus_dioptrien", "0.3"))
+        }
         assertThrows(Protokoll.Fehler::class.java) {
             Protokoll.startLesen(JSONObject().put("aufnahme_id", "a").put("start_ns", true))
         }
@@ -62,7 +74,7 @@ class ProtokollTest {
         val info = Protokoll.info(
             Protokoll.GeraetInfo("Pixel 10", "Google", "Pixel 10", 16),
             listOf(Protokoll.KameraInfo("0", "hinten", "FULL", "REALTIME", true, true,
-                listOf(Protokoll.Format(1920, 1080, listOf(30, 60))))),
+                listOf(Protokoll.Format(1920, 1080, listOf(30, 60))), "APPROXIMATE", 10.0)),
             8766, "bereit")
         gleicherAufbau(json("info.json"), info, "info")
     }

@@ -109,6 +109,7 @@ class Attrappe:
                 "kameras": [{"id": "0", "richtung": "hinten", "stufe": "ATTRAPPE",
                              "zeitquelle": "REALTIME", "stabilisierung_abschaltbar": True,
                              "fokus_fest_moeglich": True,
+                             "fokus_kalibrierung": "APPROXIMATE", "fokus_naechster": 10.0,
                              "formate": [{"breite": 640, "hoehe": 360, "bildraten": [30, 60]},
                                          {"breite": 1280, "hoehe": 720, "bildraten": [30]}]}]}
 
@@ -122,9 +123,12 @@ class Attrappe:
             raise protokoll.ProtokollFehler("Aufnahme läuft")
         self.einstellung = {"kamera": e["kamera"], "breite": e["breite"], "hoehe": e["hoehe"],
                             "bildrate": e["bildrate"], "bitrate": e.get("bitrate", 0),
-                            "fokus": "fest", "fokus_dioptrien": 0.5, "belichtung": "fest",
+                            "fokus": "fest",
+                            "fokus_dioptrien": min(10.0, float(e["fokus_dioptrien"]))
+                            if e["fokus"] == "fest" else 0.5,
+                            "belichtung": "fest",
                             "belichtung_ns": 8_000_000, "iso": 400, "stabilisierung": "aus",
-                            "ton": "aus"}
+                            "ton": "aus", "boost": 100, "diagnose": {}}
         self.zustand = "eingestellt"
         return {"ok": True, "einstellung": self.einstellung}
 

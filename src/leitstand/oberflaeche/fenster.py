@@ -115,6 +115,13 @@ class Fenster(QMainWindow):
         raster.addWidget(self.aufloesung, 0, 1)
         raster.addWidget(QLabel("Bildrate"), 1, 0)
         raster.addWidget(self.bildrate, 1, 1)
+        self.fokus = QComboBox()
+        self.fokus.addItem("messen und merken", "messen_dann_fest")
+        self.fokus.addItem("gemerkten Wert nehmen", "fest")
+        self.fokus.setToolTip("Für Kalibrierung mit Pose2Sim: einmal messen (Person am Platz), danach "
+                              "immer den gemerkten Wert. Gemerkt wird je Handy in <Ablage>/fokus.json.")
+        raster.addWidget(QLabel("Fokus"), 5, 0)
+        raster.addWidget(self.fokus, 5, 1)
         self.ziel = QLineEdit(str(ziel))
         wahl = QPushButton("…")
         wahl.clicked.connect(self._ziel_waehlen)
@@ -289,7 +296,8 @@ class Fenster(QMainWindow):
 
     def _einstellung(self) -> Einstellung:
         b, h = self.aufloesung.currentData()
-        return Einstellung(breite=b, hoehe=h, bildrate=self.bildrate.currentData())
+        return Einstellung(breite=b, hoehe=h, bildrate=self.bildrate.currentData(),
+                           fokus=self.fokus.currentData())
 
     def einstellen(self) -> None:
         kameras = self.gewaehlt()
@@ -312,7 +320,7 @@ class Fenster(QMainWindow):
 
         def reste_dann_einstellen(e):
             sitzung.reste_abraeumen(melden=lambda t: self._meldung.emit(t))
-            return sitzung.einstellen(e)
+            return sitzung.einstellen(e, melden=lambda t: self._meldung.emit(t))
 
         self._hintergrund(reste_dann_einstellen, e, fertig=fertig)
 

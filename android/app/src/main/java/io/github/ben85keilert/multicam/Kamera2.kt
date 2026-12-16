@@ -28,11 +28,13 @@ import android.util.Range
 import android.util.Size
 import android.view.Display
 import android.view.Surface
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 
 /**
  * Camera2 mit fester Bildrate, gesperrtem Fokus und gesperrter Belichtung, Stabilisierung und Ton
@@ -128,6 +130,12 @@ class Kamera2(private val context: Context) : Kamera {
                 (c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf())
                     .contains(CameraMetadata.CONTROL_AF_MODE_OFF),
             formate = formate,
+            fokusKalibrierung = when (c.get(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION)) {
+                CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_CALIBRATED -> "CALIBRATED"
+                CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_APPROXIMATE -> "APPROXIMATE"
+                else -> "UNCALIBRATED"
+            },
+            fokusNaechster = (c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f).toDouble(),
         )
     }
 
@@ -250,12 +258,18 @@ class Kamera2(private val context: Context) : Kamera {
 
     override fun einstellen(e: Protokoll.Einstellung): JSONObject {
         if (aufnahmeGeplant) throw Protokoll.Fehler("Aufnahme läuft")
-        if (e.fokus == "fest" || e.belichtung == "fest") {
-            throw Protokoll.Fehler("„fest“ mit vorgegebenen Werten ist noch nicht gebaut; bitte messen_dann_fest")
+        if (e.belichtung == "fest") {
+            throw Protokoll.Fehler("belichtung „fest“ mit vorgegebenen Werten ist noch nicht gebaut; bitte messen_dann_fest")
         }
         if (e.kamera !in manager.cameraIdList) throw Protokoll.Fehler("keine Kamera ${e.kamera}")
         val c = manager.getCameraCharacteristics(e.kamera)
         val info = infos().first { it.id == e.kamera }
+        // Fokus vorgegeben: auf [0, nächster Fokus] begrenzt, wie es die Kamera selbst täte
+        // (CaptureRequest.LENS_FOCUS_DISTANCE, Android-Doku); 0 = unendlich
+        val fokusVorgabe: Float? = e.fokusDioptrien?.let { wert ->
+            if (!info.fokusFestMoeglich) throw Protokoll.Fehler("Fokus lässt sich an Kamera ${e.kamera} nicht stellen")
+            wert.toFloat().coerceIn(0f, info.fokusNaechster.toFloat())
+        }
         val format = info.formate.firstOrNull { it.breite == e.breite && it.hoehe == e.hoehe }
             ?: throw Protokoll.Fehler("${e.breite}×${e.hoehe} gibt es an Kamera ${e.kamera} nicht")
         if (e.bildrate !in format.bildraten) {
@@ -289,7 +303,13 @@ class Kamera2(private val context: Context) : Kamera {
         val auto = kamera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
         grundregeln(auto, c, e.bildrate)
         auto.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
-        auto.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+        if (fokusVorgabe != null) {
+            // gleich auf den vorgegebenen Fokus, damit die Belichtung am richtigen Bild misst
+            auto.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
+            auto.set(CaptureRequest.LENS_FOCUS_DISTANCE, fokusVorgabe)
+        } else {
+            auto.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+        }
         auto.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
         leser?.let { auto.addTarget(it.surface) }
         val ziel = leser?.surface
@@ -311,7 +331,17 @@ class Kamera2(private val context: Context) : Kamera {
         val bilddauer = 1_000_000_000L / e.bildrate
         val belichtung = gemessen?.get(CaptureResult.SENSOR_EXPOSURE_TIME)
         val iso = gemessen?.get(CaptureResult.SENSOR_SENSITIVITY)
-        val fokus = gemessen?.get(CaptureResult.LENS_FOCUS_DISTANCE)
+        val fokus = fokusVorgabe ?: gemessen?.get(CaptureResult.LENS_FOCUS_DISTANCE)
+        val boost = gemessen?.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST)
+        val boostBereich = c.get(CameraCharacteristics.CONTROL_POST_RAW_SENSITIVITY_BOOST_RANGE)
+        val diagnose = JSONObject()
+            .put("iso_bereich", bereichJson(c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)))
+            .put("iso_analog_max", c.get(CameraCharacteristics.SENSOR_MAX_ANALOG_SENSITIVITY) ?: JSONObject.NULL)
+            .put("boost_bereich", bereichJson(boostBereich))
+            .put("belichtung_bereich_ns", bereichJson(c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)))
+            .put("automatik", ergebnisJson(gemessen))
+            .put("fokus_kalibrierung", info.fokusKalibrierung)
+            .put("fokus_naechster", info.fokusNaechster)
         var belichtungNs = 0L
         var isoWert = 0
         val belichtungSperren: (CaptureRequest.Builder) -> Unit
@@ -321,13 +351,23 @@ class Kamera2(private val context: Context) : Kamera {
             val bereich = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
             isoWert = (iso.toLong() * belichtung / belichtungNs).toInt()
                 .let { if (bereich != null) it.coerceIn(bereich.lower, bereich.upper) else it }
+            // Die Automatik verstärkt nach dem Sensor noch einmal (Boost, in ISO-Einheiten/100). Er
+            // wirkt nur bei AE aus (CaptureRequest.CONTROL_POST_RAW_SENSITIVITY_BOOST, Android-Doku);
+            // ohne ihn war das Pixel 10 im Dunkeln schwarz bei ISO 537 (android/README.md, Punkt 10).
+            // Gesamt = ISO × Boost/100 der Automatik, bei gekürzter Belichtung im selben Verhältnis mehr;
+            // was die ISO nicht schafft, trägt der Boost.
+            val gesamt = iso.toDouble() * (boost ?: 100) / 100.0 * belichtung / belichtungNs
+            val boostWert = if (boostBereich != null && boostBereich.upper > 100)
+                (gesamt * 100.0 / isoWert).roundToInt().coerceIn(boostBereich.lower, boostBereich.upper) else null
             belichtungSperren = { b ->
                 b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
                 b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, belichtungNs)
                 b.set(CaptureRequest.SENSOR_SENSITIVITY, isoWert)
                 b.set(CaptureRequest.SENSOR_FRAME_DURATION, bilddauer)
+                if (boostWert != null) b.set(CaptureRequest.CONTROL_POST_RAW_SENSITIVITY_BOOST, boostWert)
             }
             ist.put("belichtung", "fest").put("belichtung_ns", belichtungNs).put("iso", isoWert)
+            if (boostWert != null) ist.put("boost", boostWert)
         } else if (gemessen != null) {
             // ohne MANUAL_SENSOR: die Automatik hat gemessen, jetzt festhalten
             belichtungSperren = { b ->
@@ -347,6 +387,7 @@ class Kamera2(private val context: Context) : Kamera {
                 b.set(CaptureRequest.LENS_FOCUS_DISTANCE, fokus)
             }
             ist.put("fokus", "fest").put("fokus_dioptrien", fokus.toDouble())
+            diagnose.put("fokus_quelle", if (fokusVorgabe != null) "vorgegeben" else "gemessen")
         } else {
             fokusSperren = { b -> b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF) }
             ist.put("fokus", if ((c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f) == 0f)
@@ -360,8 +401,27 @@ class Kamera2(private val context: Context) : Kamera {
             b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
         }
         vorschauStarten()
-        return ist
+        if (leser != null) {
+            // Was der Sensor mit den gesperrten Werten tatsächlich tut (Bilddauer, ISO, Boost)
+            letztesErgebnis = null
+            Thread.sleep(600)
+            diagnose.put("gesperrt", ergebnisJson(letztesErgebnis))
+        }
+        return ist.put("diagnose", diagnose)
     }
+
+    private fun <T : Comparable<T>> bereichJson(r: Range<T>?): Any =
+        if (r == null) JSONObject.NULL else JSONArray(listOf(r.lower, r.upper))
+
+    private fun ergebnisJson(r: CaptureResult?): Any = if (r == null) JSONObject.NULL else JSONObject()
+        .put("belichtung_ns", r.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: JSONObject.NULL)
+        .put("iso", r.get(CaptureResult.SENSOR_SENSITIVITY) ?: JSONObject.NULL)
+        .put("boost", r.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: JSONObject.NULL)
+        .put("bilddauer_ns", r.get(CaptureResult.SENSOR_FRAME_DURATION) ?: JSONObject.NULL)
+        .put("ae_modus", r.get(CaptureResult.CONTROL_AE_MODE) ?: JSONObject.NULL)
+        .put("ae_zustand", r.get(CaptureResult.CONTROL_AE_STATE) ?: JSONObject.NULL)
+        .put("fokus", r.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: JSONObject.NULL)
+        .put("af_modus", r.get(CaptureResult.CONTROL_AF_MODE) ?: JSONObject.NULL)
 
     private fun vorschauStarten() {
         val kamera = geraet ?: return

@@ -33,6 +33,7 @@ class AgentTest {
                 .put("bildrate", e.bildrate).put("bitrate", e.bitrate).put("fokus", "fest")
                 .put("fokus_dioptrien", 0.45).put("belichtung", "fest").put("belichtung_ns", 8000000)
                 .put("iso", 400).put("stabilisierung", "aus").put("ton", "aus")
+                .put("boost", 100).put("diagnose", JSONObject())
         override fun aufnehmen(startNs: Long, video: File, zeiten: File) {
             this.startNs = startNs; this.video = video; this.zeiten = zeiten; geplant = true
         }

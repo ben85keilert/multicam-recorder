@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 
-from . import protokoll, pruefen, uhr, zuschnitt
+from . import fokus, protokoll, pruefen, uhr, zuschnitt
 from .geraete import Einstellung, Ergebnis, Kamera
 
 
@@ -50,9 +50,25 @@ class Sitzung:
         self.start_ns: int | None = None
         self.stop_ns: int | None = None
 
-    def einstellen(self, e: Einstellung) -> dict[str, object]:
+    def einstellen(self, e: Einstellung, melden=print) -> dict[str, object]:
+        """Stellt alle Kameras ein. Fokus „messen_dann_fest“: den gemessenen Wert je Handy merken
+        (kern/fokus.py); „fest“: den gemerkten Wert vorgeben."""
+        if e.fokus == "fest" and not e.fokus_werte:
+            e.fokus_werte = fokus.werte(self.ziel)
         self.einstellung = e
-        return _alle(self.kameras, lambda k: k.einstellen(e))
+        ergebnis = _alle(self.kameras, lambda k: k.einstellen(e))
+        for k in self.kameras:
+            r, schluessel = ergebnis[k.schluessel()], k.fokus_schluessel()
+            if isinstance(r, Exception) or schluessel is None:
+                continue
+            kalibrierung = k.kamera_info().get("fokus_kalibrierung")
+            if e.fokus == "messen_dann_fest":
+                wert = fokus.merken(self.ziel, schluessel, r, kalibrierung)
+                if wert is not None:
+                    melden(f"{k.name}: Fokus {wert:.3f} gemerkt ({kalibrierung or '?'})")
+            if kalibrierung == "UNCALIBRATED":
+                melden(f"{k.name}: Fokus ohne Einheit (UNCALIBRATED) — Schärfe in der Vorschau prüfen")
+        return ergebnis
 
     def starten(self, aufnahme_id: str | None = None, vorlauf_s: float = 2.0) -> str:
         if not self.kameras:
