@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.net.ConnectivityManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
@@ -28,8 +29,12 @@ class AgentDienst : Service() {
 
     companion object {
         const val KANAL = "agent"
+        /** Knopf „Beenden“ in der Benachrichtigung. */
+        const val AKTION_BEENDEN = "io.github.ben85keilert.multicam.BEENDEN"
         @Volatile var laufend: AgentDienst? = null
             private set
+        /** Über die Benachrichtigung beendet: Die Aktivität schließt sich dann auch, statt neu zu starten. */
+        @Volatile var vonAussenBeendet = false
 
         fun name(context: Context): String =
             context.getSharedPreferences("agent", MODE_PRIVATE).getString("name", null)
@@ -72,6 +77,12 @@ class AgentDienst : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == AKTION_BEENDEN) {
+            vonAussenBeendet = true
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        vonAussenBeendet = false
         if (laufend != null) return START_NOT_STICKY
         vordergrund()
         try {
@@ -88,12 +99,16 @@ class AgentDienst : Service() {
         nm.createNotificationChannel(NotificationChannel(KANAL, "Kamera-Agent", NotificationManager.IMPORTANCE_LOW))
         val oeffnen = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE)
+        val beenden = PendingIntent.getService(this, 1,
+            Intent(this, AgentDienst::class.java).setAction(AKTION_BEENDEN), PendingIntent.FLAG_IMMUTABLE)
         val n = Notification.Builder(this, KANAL)
             .setContentTitle("Multicam-Agent bereit")
             .setContentText("Kamera wartet auf den Leitstand")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setContentIntent(oeffnen)
             .setOngoing(true)
+            .addAction(Notification.Action.Builder(
+                Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel), "Beenden", beenden).build())
             .build()
         if (Build.VERSION.SDK_INT >= 30) {  // Typ „camera“ gibt es ab API 30 (Lint, 14.12.2026)
             startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
@@ -157,6 +172,16 @@ class AgentDienst : Service() {
             it.registerService(info, NsdManager.PROTOCOL_DNS_SD, zuhoerer)
         }
         ankuendigung = zuhoerer
+    }
+
+    /**
+     * App aus der Übersicht gewischt: Agent aus, außer eine Aufnahme läuft oder wartet auf ihren Start;
+     * dann bleibt er, bis „Beenden“ in der Benachrichtigung gedrückt wird.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val nimmtAuf = runCatching { agent.nimmtAuf() }.getOrDefault(false)
+        if (!nimmtAuf) stopSelf()
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {

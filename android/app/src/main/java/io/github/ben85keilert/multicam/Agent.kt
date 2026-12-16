@@ -71,6 +71,10 @@ class Agent(
 
     private fun nichtDa() = HttpServer.Antwort.json(404, Protokoll.fehler("keine solche Datei").toString())
 
+    /** Wahr von „start“ bis „stop“, auch solange der Start noch aussteht; dann bleibt der Dienst beim Wegwischen. */
+    @Synchronized
+    fun nimmtAuf(): Boolean = aufnahmeId != null
+
     @Synchronized
     private fun laufendeDatei(name: String): Boolean {
         val id = aufnahmeId ?: return false

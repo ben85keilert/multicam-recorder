@@ -3,6 +3,7 @@ package io.github.ben85keilert.multicam
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -50,6 +51,7 @@ class AgentTest {
     }
 
     private lateinit var kamera: KameraAttrappe
+    private lateinit var agent: Agent
     private lateinit var server: HttpServer
     private lateinit var uhr: UhrDienst
     private val beispiele = File(System.getProperty("beispiele") ?: "../../protokoll/beispiele")
@@ -58,7 +60,7 @@ class AgentTest {
     fun auf() {
         kamera = KameraAttrappe()
         uhr = UhrDienst(0) { kamera.uhrNs() }.also { it.starten() }
-        val agent = Agent(kamera, Ablage(tmp.newFolder("aufnahmen")),
+        agent = Agent(kamera, Ablage(tmp.newFolder("aufnahmen")),
             geraet = { Protokoll.GeraetInfo("Test", "JVM", "Attrappe", 0) },
             udpPort = { uhr.gebundenerPort }, akku = { 0.81 })
         server = HttpServer(0) { agent.bearbeiten(it) }.also { it.starten() }
@@ -105,8 +107,10 @@ class AgentTest {
         assertEquals("start_ns liegt in der Vergangenheit", f.getString("fehler"))
 
         val start = kamera.uhrNs() + 2_000_000_000L
+        assertFalse(agent.nimmtAuf())
         val (s4, _) = json("POST", "/v1/start", JSONObject().put("aufnahme_id", "probe_1").put("start_ns", start).toString())
         assertEquals(200, s4)
+        assertTrue(agent.nimmtAuf())  // schon beim Warten: Wegwischen beendet den Dienst nicht
         assertEquals(start, kamera.startNs)
         val (_, z) = json("GET", "/v1/zustand")
         assertEquals("wartet", z.getString("zustand"))
@@ -115,6 +119,7 @@ class AgentTest {
 
         val (s5, stop) = json("POST", "/v1/stop", beispiel("stop.json").replace("2026-12-14_153000", "probe_1"))
         assertEquals(200, s5)
+        assertFalse(agent.nimmtAuf())
         ProtokollTest.gleicherAufbau(JSONObject(beispiel("stop_antwort.json")), stop, "stop")
 
         val dateien = json("GET", "/v1/dateien").second

@@ -56,13 +56,26 @@ class MainActivity : Activity() {
         updateKnopf = Button(this).apply { setOnClickListener { updateSuchen() } }
         listOf(name, merken, adresse, status, knopf, vorschau, update, updateKnopf).forEach { spalte.addView(it) }
         setContentView(spalte)
+        // Nur beim frischen Öffnen von selbst starten, nicht bei jeder Rückkehr in die App: Sonst lief der
+        // Agent nach „Agent beenden“ wieder an, sobald die App erneut im Vordergrund war.
+        if (savedInstanceState == null) {
+            AgentDienst.vonAussenBeendet = false
+            starten()
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        if (erlaubnisseFehlen().isEmpty() && AgentDienst.laufend == null) dienstStarten()
-        else if (erlaubnisseFehlen().isNotEmpty()) requestPermissions(erlaubnisseFehlen().toTypedArray(), 1)
+        if (schliessenFallsBeendet()) return
         takt.post(aktualisieren)
+    }
+
+    /** Über die Benachrichtigung beendet: die App ganz schließen, auch aus der Übersicht. */
+    private fun schliessenFallsBeendet(): Boolean {
+        if (!AgentDienst.vonAussenBeendet || AgentDienst.laufend != null) return false
+        AgentDienst.vonAussenBeendet = false
+        finishAndRemoveTask()
+        return true
     }
 
     override fun onPause() {
@@ -82,10 +95,20 @@ class MainActivity : Activity() {
         else status.text = "Ohne Kamera-Erlaubnis geht es nicht."
     }
 
+    private fun starten() {
+        val fehlen = erlaubnisseFehlen()
+        if (fehlen.isEmpty()) {
+            if (AgentDienst.laufend == null) dienstStarten()
+        } else {
+            requestPermissions(fehlen.toTypedArray(), 1)
+        }
+    }
+
     private fun dienstStarten() {
         startForegroundService(Intent(this, AgentDienst::class.java))
     }
 
+    /** „Agent beenden“ beendet Dienst und App; sie startet erst wieder, wenn man sie neu öffnet. */
     /** Von Hand: sofort, aber nie während einer Aufnahme. */
     private fun updateSuchen() {
         if (!Selbstaktualisierung.darfInstallieren(this)) {
@@ -98,12 +121,17 @@ class MainActivity : Activity() {
     }
 
     private fun umschalten() {
-        if (AgentDienst.laufend != null) stopService(Intent(this, AgentDienst::class.java))
-        else if (erlaubnisseFehlen().isEmpty()) dienstStarten()
+        if (AgentDienst.laufend != null) {
+            stopService(Intent(this, AgentDienst::class.java))
+            finishAndRemoveTask()
+        } else {
+            starten()
+        }
     }
 
     private val aktualisieren = object : Runnable {
         override fun run() {
+            if (schliessenFallsBeendet()) return
             val d = AgentDienst.laufend
             val ip = AgentDienst.adresse(this@MainActivity)
             adresse.text = if (ip != null) "$ip:${Protokoll.HTTP_PORT}" else "kein Netz"
