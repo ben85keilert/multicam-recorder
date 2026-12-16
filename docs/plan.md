@@ -4,6 +4,37 @@ Grundlage: Machbarkeitsanalyse in simulation-research,
 `mocap/mehrkamera/machbarkeit-app.md` (Stand 14.12.2026). Hier steht, was davon gebaut wird, in
 welcher Reihenfolge und wie weit es ist.
 
+## Ziele (Ben, 16.12.2026)
+
+Wofür das Repo am Ende gebraucht wird, und wo jedes Ziel gebaut wird. Dieses Repo liefert die
+Aufnahme und den Schritt bis zur `.trc`; die Figur und alles in Blender liegen in
+simulation-research (`mocap/README.md`).
+
+| # | Ziel | Wo | Stand 16.12.2026 | Was fehlt |
+|---|---|---|---|---|
+| 1 | Videoaufnahme aus mehreren Perspektiven | hier, M1/M2 | zwei Handys + Laptop-Kamera gleichzeitig, im selben Bild (Prüfliste 8) | **Kalibrierung** (M4a), Fokus fest vorgeben, wenig Licht (Prüfliste 10) |
+| 2 | Bewegung in eine Blender-Datei | hier M4b bis `.trc`, dann simulation-research `mocap/trc_nach_blender.py` | Weg geht für Sports2D (2D, zwei getrennte Aufnahmen, 02.12.2026); Pose2Sim noch nie mit echten Daten gelaufen | erste Qigong-Bewegung durch Pose2Sim; im Skript Beine, Becken, Drehung des Unterarms (`arm_drei`) |
+| 3 | Bessere Erkennung — eigenes Deep-Learning-Modell? | erst messen, dann entscheiden (unten) | Erkennung ist schon ein Netz (RTMPose über rtmlib, `mode = 'balanced'`) | Messung, wo der Fehler liegt |
+| 4 | Figur (Mesh) anpassen, damit die Bewegung besser aussieht | simulation-research `figur/`, `vorlage/` | Kostentafel dort („Was ein Umbau der Figur kosten würde“) | erst an einer echten 3D-Bewegung sehen, wo die Figur bricht |
+| 5 | Erklärvideos aus Bens Bewegungen | simulation-research (Blender, Faceit) + hier M7 | Rendern geht, ohne Gesicht und Finger | **Ton** (die Agenten nehmen bewusst keinen auf), Nahkamera fürs Gesicht, jedes Bild statt Schlüsselhaltungen |
+
+**Zu Ziel 3, eigenes Modell** (*Deutung*, nichts gemessen): Jetzt nicht. Ein Netz von Grund auf
+braucht zehntausende beschriftete Bilder und eine Grafikkarte; der Rechner hat eine Intel UHD 620
+(simulation-research `mocap/README.md`, „Der Rechner“). Die größeren Hebel kommen vorher und
+kosten nur Einstellungen: Kalibrierung, eine dritte und vierte Kamera, die Hände größer im Bild,
+`mode = 'performance'` statt `'balanced'` (Pose2Sim 0.10.50, `Config.toml` Zeile 58, in
+`~/.venvs/mocap`), Filter und die Knochenlängen aus OpenSim. Danach die Frage neu stellen, mit
+Zahlen: Rückprojektionsfehler je Punkt aus der Triangulation, Streuung bei fünf Wiederholungen
+derselben Bewegung. Lohnen könnte sich später ein **Nachtrainieren an den eigenen Aufnahmen**:
+Die triangulierten 3D-Punkte, in jede Kamera zurückgerechnet, sind Beschriftungen, die nichts
+kosten („Multiview Bootstrapping“ für Hände, Simon u. a. 2017 — *aus dem Gedächtnis, ungeprüft*).
+Das passt zu Bens PyTorch-Kurs und gäbe Gewichte mit klarer Herkunft (Lizenzfrage `Body_with_feet`,
+simulation-research `mocap/README.md`, „Zweiter Durchgang“). Rechenzeit auf der CPU *ungeprüft*.
+
+**Zu Ziel 4:** „Video-Mesh“ hier gelesen als die eigene Figur. Gemeint sein könnten auch Verfahren,
+die aus dem Video gleich ein Körper-Mesh schätzen (GVHMR, WHAM): die sind verworfen (SMPL-Lizenz
+nicht kommerziell, brauchen NVIDIA; simulation-research `mocap/README.md`, „Entschieden“ 3).
+
 ## Entscheidungen
 
 | Was | Entscheidung | Wer, wann |
@@ -23,16 +54,33 @@ welcher Reihenfolge und wie weit es ist.
 | **M1 Leitstand + Webcams + Einsammeln** | Protokoll, Kern ohne Oberfläche, Webcams mit festen Reglern, Uhrenabgleich, Einsammeln, Prüfen, Zuschnitt, Fenster | **gebaut 14.12.2026**, an der Laptop-Kamera und mit Attrappen geprüft (unten). Offen: zweite Webcam (USB), Windows |
 | **M2 Android-Agent** | Kotlin-App: Camera2 mit fester Bildrate, Fokus und Belichtung gesperrt, Stabilisierung und Ton aus; Zeit je Bild; UDP-Uhr; HTTP; mDNS; Vordergrunddienst; Speicher nur in der App | **gebaut 14.12.2026, läuft am Pixel 10:** 30 s in 1920 × 1080 mit 30 Bilder/s, 850 Bilder ohne Lücke, Bildzahl im Video = Zeiten. Handy 2 (Xiaomi 21081111RG, Android 14) am 14.12.2026 abends: 901 Bilder ohne Lücke, 30,016 Bilder/s. Punkt 8 mit beiden Handys bestanden (22:16). Punkt 6 (gesperrt) und 9 (aufgeräumt) an beiden bestanden. Punkt 10: Bildrate hält im Dunkeln, aber Bild schwarz, Pixel nur ISO 537 (offen, `android/README.md`) |
 | **M3 iPhone** | zurückgestellt (Weg C) | — |
-| **M4 Auswertung im Leitstand** | Sports2D/Pose2Sim aus dem Leitstand starten, Bericht je Aufnahme | offen; braucht erst echte Aufnahmen aus M1/M2 |
-| **M6 Handy als Leitgerät** | Rolle Leitgerät in der Kotlin-App (LocalOnlyHotspot, Leitlogik gegen dieselben Beispiele) | offen; nur, wenn Blackmagic Camera (M0) es nicht leistet |
+| **M2b Agent fertig für Pose2Sim** (neu 16.12.2026) | Fokus fest auf einen vorgegebenen Wert (`fokus: "fest"`, bisher nur `"messen_dann_fest"`); wenig Licht (Prüfliste 10); Wahl der Kamera im Fenster | offen. *Deutung:* Die Optik wird je Handy einmal kalibriert; ändert sich der Fokus von Sitzung zu Sitzung, ändert sich die Brennweite ein wenig mit, und die Kalibrierung passt nicht mehr. Darum vor M4a |
+| **M4a Kalibrieren** (neu 16.12.2026) | Im Leitstand ein Ablauf „Kalibrieren“: Optik je Handy einmal (ChArUco-Tafel vor der Kamera bewegen), Lage der Kameras bei jedem Aufbau; Ablage im Ordnerbau von Pose2Sim (`calibration/intrinsics`, `…/extrinsics`) | offen. Pose2Sim 0.10.50 kennt `board_type = 'charuco'` oder `'chess'` und `extrinsics_method = 'scene'`, `'chess_static'` oder `'charuco_static'` (`Config.toml` Zeilen 155 und 166 in `~/.venvs/mocap`). Fehlte bisher im Plan |
+| **M4b Auswertung im Leitstand** | Pose2Sim (und Sports2D für eine Kamera) aus dem Leitstand starten: Projektordner mit `Config.toml` (`frame_rate` fest, Abgleich aus, weil die Videos schon auf einem Raster liegen), Bericht je Aufnahme | offen. Pose2Sim 0.10.50 und OpenSim 4.6 liegen schon in `~/.venvs/mocap` (`ls site-packages`, 16.12.2026); der Leitstand ruft es dort als eigenen Prozess auf |
+| **M6 Handy als Leitgerät** | Rolle Leitgerät in der Kotlin-App (LocalOnlyHotspot, Leitlogik gegen dieselben Beispiele) | offen; nur, wenn Blackmagic Camera (M0) es nicht leistet **und** es Aufnahmen ohne Rechner gibt (draußen, Behandlungsraum ohne PC). Ausgewertet wird ohnehin am Rechner; 2–4 Sitzungen (Machbarkeit, Abschnitt 8, *Augenmaß*) |
+| **M7 Ton und Gesicht** (neu 16.12.2026) | Für Erklärvideos: Ton am Leitgerät mit Zeit (Mikrofon des Laptops, gegen dieselbe Uhr), dritte Kamera nah am Gesicht für Face Landmark Link → Faceit | offen; erst, wenn Erklärvideos anstehen |
 
-## Was Ben als Nächstes tun kann
+## Reihenfolge ab 16.12.2026 (Vorschlag, von Ben nicht entschieden)
 
-1. **Leitstand ausprobieren:** `uv run leitstand`, „Webcams suchen“, „Einstellen“, „Start“,
-   ein paar Sekunden, „Stopp“. Ohne Handy mit der Attrappe:
-   `uv run python -m leitstand.kern.attrappe` in einem zweiten Terminal.
-2. **App aufs Pixel:** `android/README.md` („Bauen und installieren“), dann die Prüfliste dort.
-3. **M0** am Pixel 10 und an Handy 2, wenn es da ist.
+Leitgedanke: zuerst **eine** Qigong-Bewegung ganz durch die Kette bis in Blender (Ziele 1 und 2),
+mit dem Laptop als Leitgerät, das schon läuft. Erst an diesem Ergebnis zeigt sich, was an
+Erkennung (Ziel 3) und Figur (Ziel 4) wirklich fehlt.
+
+1. **M2b:** Prüfliste 10 abschließen, Fokus fest vorgeben (Vertrag + Beispiele + Agent).
+2. **M4a:** ChArUco-Tafel ausdrucken (auf festen Karton), Ablauf „Kalibrieren“ bauen; an Pixel
+   und Xiaomi die Optik kalibrieren (Ben am Gerät).
+3. **Erste echte Aufnahme** nach der Merkliste (simulation-research `mocap/README.md`): vorn und
+   45° seitlich, Hüfthöhe, Stativplätze markieren, Lage kalibrieren, eine Qigong-Bewegung.
+4. **M4b:** Pose2Sim aus dem Leitstand; `.trc` → `trc_nach_blender.py` (ohne Angleichen, weil
+   echtes 3D). Prüfen: Kontrollvideo mit Punkten, Rückprojektionsfehler, Figur in Blender.
+5. **Messen:** dieselbe Bewegung 5×, Streuung je Winkel; dritte Kamera dazu (Laptop-Kamera oder
+   Tablet), Unterschied ansehen. Daraus die Entscheidung zu Ziel 3.
+6. In simulation-research: Übertragung erweitern (Beine, Becken, `arm_drei`), Figur nur dort
+   ändern, wo die echte Bewegung es zeigt (Ziel 4).
+7. Danach, je nach Bedarf: M7 (Erklärvideos), M6.
+
+**Was Ben unabhängig davon tun kann:** M0 (Blackmagic Camera, eine Sitzung am Gerät) — sie
+entscheidet, ob M6 überhaupt gebaut wird.
 
 ## Webcam-Probe (14.12.2026, Laptop-Kamera, mit Bens Zustimmung)
 
@@ -65,6 +113,11 @@ Kamera). Formate laut `ffmpeg -f v4l2 -list_formats all`: MJPEG und YUYV, höchs
 ## Offen
 
 - Zweite Webcam (USB) und Windows: Regelwerte unter MSMF *ungeprüft*.
+- Xiaomi: Fokus fest bei 5,5 dpt (Prüfliste 3), also rund 18 cm, obwohl Ben weiter weg stand.
+  Ob das Handy den Fokus in Dioptrien meldet (`LENS_INFO_FOCUS_DISTANCE_CALIBRATION`) oder in
+  eigenen Einheiten, ist *ungeprüft*; vor M4a ansehen, ob das Bild scharf ist.
+- Ton: Die Agenten nehmen keinen Ton auf (Vertrag, „Einstellen“). Für Erklärvideos (M7) muss er
+  anders dazukommen.
 - adb zum Pixel: per Kabel brach die USB-Anmeldung ab (Kernel: „Cannot enable. Maybe the USB
   cable is bad?“, Fehler -71/-110), `adb pair` über WLAN brach mit „protocol fault“ ab
   (14.12.2026). Installiert wurde über den Browser; ohne adb gibt es kein Logcat.
