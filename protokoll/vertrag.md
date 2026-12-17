@@ -111,6 +111,12 @@ schreiben dieselbe Datei mit der Zeit des Leitstands.
   roh/camNN.mp4            wie vom Gerät, unverändert
   roh/camNN_zeiten.csv     Zeiten in der Uhr des Leitstands umgerechnet
   videos/camNN.mp4         zugeschnitten auf den gemeinsamen Teil, gleiche Bildzahl (Pose2Sim)
+  calibration/Calib_multicam.toml   Kalibrierung für Pose2Sim: selbst gerechnet (dann mit
+                           kalibrierung.json) oder vom Ort zugeordnet (dann mit herkunft.json)
+<Ziel>/orte/<Ort>/         je Aufnahmeort (aufnahme.json: "ort"), nur im Leitstand
+  fokus.json               gemerkter Fokus je Handy
+  optik.json               Optik je Handy und Auflösung
+  lagen/<aufnahme_id>.json gerechnete Lage der Kameras, je Handy abgelegt
 ```
 
 `videos/` ist der Ordner, den Pose2Sim erwartet (simulation-research

@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 
-from . import fokus, protokoll, pruefen, uhr, zuschnitt
+from . import fokus, kalibrieren, orte, protokoll, pruefen, uhr, zuschnitt
 from .geraete import Einstellung, Ergebnis, Kamera
 
 
@@ -42,8 +42,13 @@ class AblaufFehler(RuntimeError):
 
 
 class Sitzung:
-    def __init__(self, ziel: Path, kameras: list[Kamera] | None = None):
+    def __init__(self, ziel: Path, kameras: list[Kamera] | None = None, ort: str | None = None):
+        """`ort`: Name des Aufnahmeorts (kern/orte.py). Fokus, Optik und Lage gelten je Ort;
+        ohne Ort liegt der Fokus wie zuvor direkt in der Ablage."""
         self.ziel = Path(ziel)
+        self.ort = orte.name_pruefen(ort) if ort else None
+        self.platz = orte.ordner(self.ziel, self.ort)
+        self.begonnen: str | None = None
         self.kameras: list[Kamera] = list(kameras or [])
         self.einstellung = Einstellung()
         self.aufnahme_id: str | None = None
@@ -51,10 +56,10 @@ class Sitzung:
         self.stop_ns: int | None = None
 
     def einstellen(self, e: Einstellung, melden=print) -> dict[str, object]:
-        """Stellt alle Kameras ein. Fokus „messen_dann_fest“: den gemessenen Wert je Handy merken
-        (kern/fokus.py); „fest“: den gemerkten Wert vorgeben."""
+        """Stellt alle Kameras ein. Fokus „messen_dann_fest“: den gemessenen Wert je Handy und Ort
+        merken (kern/fokus.py); „fest“: den für diesen Ort gemerkten Wert vorgeben."""
         if e.fokus == "fest" and not e.fokus_werte:
-            e.fokus_werte = fokus.werte(self.ziel)
+            e.fokus_werte = fokus.werte(self.platz)
         self.einstellung = e
         ergebnis = _alle(self.kameras, lambda k: k.einstellen(e))
         for k in self.kameras:
@@ -63,9 +68,10 @@ class Sitzung:
                 continue
             kalibrierung = k.kamera_info().get("fokus_kalibrierung")
             if e.fokus == "messen_dann_fest":
-                wert = fokus.merken(self.ziel, schluessel, r, kalibrierung)
+                wert = fokus.merken(self.platz, schluessel, r, kalibrierung)
                 if wert is not None:
-                    melden(f"{k.name}: Fokus {wert:.3f} gemerkt ({kalibrierung or '?'})")
+                    melden(f"{k.name}: Fokus {wert:.3f} gemerkt ({kalibrierung or '?'}"
+                           + (f", Ort „{self.ort}“)" if self.ort else ")"))
             if kalibrierung == "UNCALIBRATED":
                 melden(f"{k.name}: Fokus ohne Einheit (UNCALIBRATED) — Schärfe in der Vorschau prüfen")
         return ergebnis
@@ -91,6 +97,7 @@ class Sitzung:
             _alle(self.kameras, lambda k: k.aufraeumen(aufnahme_id))
             raise AblaufFehler("Start: " + "; ".join(f"{s}: {f}" for s, f in fehler.items()))
         self.aufnahme_id, self.start_ns, self.stop_ns = aufnahme_id, start_ns, None
+        self.begonnen = dt.datetime.now().isoformat(timespec="seconds")
         return aufnahme_id
 
     def stoppen(self) -> dict[str, object]:
@@ -118,6 +125,8 @@ class Sitzung:
         ergebnisse = _alle(self.kameras, holen)
         bericht: dict = {
             "aufnahme_id": aufnahme_id,
+            "ort": self.ort,
+            "begonnen": self.begonnen,
             "protokoll": protokoll.PROTOKOLL,
             "leitstand": {"system": platform.system(), "uhr": "time.monotonic_ns"},
             "start_ns": self.start_ns, "stop_ns": self.stop_ns,
@@ -166,6 +175,11 @@ class Sitzung:
 
         (ordner / "aufnahme.json").write_text(
             json.dumps(bericht, ensure_ascii=False, indent=2), encoding="utf-8")
+        if self.ort:
+            try:    # die letzte Lage dieses Orts, falls schon eine gerechnet ist
+                kalibrieren.lage_zuordnen(ordner, melden)
+            except Exception as fehler:  # noqa: BLE001 — die Aufnahme ist da, auch wenn das Zuordnen scheitert
+                melden(f"Kalibrierung: nicht zugeordnet ({fehler})")
 
         if auf_geraet_loeschen:
             for k in self.kameras:

@@ -3,7 +3,7 @@
 **Optik** (einmal je Handy, Fokus und Auflösung): Die ChArUco-Tafel (`tafel.py`) wird vor der
 Kamera bewegt. Gerechnet wird wie in Pose2Sim 0.10.50 (`calibration.py`, `calibrate_intrinsics`:
 `cv2.calibrateCamera` mit `CALIB_FIX_K3`), aber ohne Fenster zum Bestätigen. Das Ergebnis liegt in
-der Ablage (`<Ziel>/optik.json`), nicht im Repo.
+der Ablage beim Ort der Aufnahme (`<Ziel>/orte/<Ort>/optik.json`, `orte.py`), nicht im Repo.
 
 **Lage** (bei jedem Aufbau): Ein Blatt mit einem großen Code wird durch den Raum getragen, alle
 Kameras filmen gleichzeitig. Pose2Sim nennt das für die Forschung empfohlen, hat es aber nicht
@@ -22,8 +22,15 @@ Bei mehr als zwei Kameras werden die Paare verkettet; ein Ausgleich über alle K
 fehlt noch. **Stand 17.12.2026: nur an künstlichen Daten geprüft (`tests/test_kalibrieren.py`),
 an keiner echten Aufnahme.**
 
+**Zuordnen:** Eine Lage gilt für die Aufnahmen desselben Orts, die nach ihr kommen, bis zur
+nächsten Lage. Sie wird je Handy abgelegt (`<Ziel>/orte/<Ort>/lagen/`), weil `cam01` nicht in jeder
+Aufnahme dasselbe Handy ist. Der Leitstand ordnet beim Einsammeln zu; nach dem Rechnen einer Lage
+werden die Aufnahmen nachgezogen, die schon da sind. Ob eine Kamera dazwischen verstellt wurde,
+kann die Rechnung nicht wissen.
+
     uv run python -m leitstand.kern.kalibrieren optik <Aufnahmeordner>
     uv run python -m leitstand.kern.kalibrieren lage <Aufnahmeordner>
+    uv run python -m leitstand.kern.kalibrieren zuordnen <Aufnahmeordner>
 """
 
 from __future__ import annotations
@@ -39,9 +46,11 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import protokoll, tafel
+from . import orte, protokoll, tafel
 
 OPTIK_DATEI = "optik.json"
+LAGEN_ORDNER = "lagen"
+HERKUNFT = "herkunft.json"     # in <Aufnahme>/calibration: von welcher Lage die Datei stammt
 CODE_M = tafel.CODE_MM / 1000
 
 
@@ -468,11 +477,38 @@ def pose2sim_toml(kameras: dict[str, tuple[Optik, np.ndarray, np.ndarray]]) -> s
 # ---------------------------------------------------------------- aus einer Aufnahme
 
 def _aufnahme(ordner: Path) -> tuple[dict, Path]:
+    """Inhalt von aufnahme.json und der Ordner, in dem Optik und Lagen ihres Orts liegen."""
     ordner = Path(ordner)
     pfad = ordner / "aufnahme.json"
     if not pfad.is_file():
         raise KalibrierFehler(f"{pfad} fehlt")
-    return json.loads(pfad.read_text(encoding="utf-8")), ordner.parent
+    bericht = json.loads(pfad.read_text(encoding="utf-8"))
+    try:
+        return bericht, orte.ordner(ordner.parent, bericht.get("ort"))
+    except orte.OrtFehler as f:
+        raise KalibrierFehler(f"{pfad}: {f}") from f
+
+
+def _am_ort(bericht: dict) -> str:
+    return f" am Ort „{bericht['ort']}“" if bericht.get("ort") else ""
+
+
+def _wann(bericht: dict) -> str:
+    """Beginn der Aufnahme zum Ordnen; ältere Aufnahmen tragen ihn nur im Namen."""
+    return bericht.get("begonnen") or bericht["aufnahme_id"]
+
+
+def _bildgroesse(video: Path) -> tuple[int, int]:
+    cap = cv2.VideoCapture(str(video))
+    ok, bild = cap.read()
+    cap.release()
+    if not ok:
+        raise KalibrierFehler(f"{video}: kein Bild")
+    return bild.shape[1], bild.shape[0]
+
+
+def _fokus_anders(fokus, damals) -> bool:
+    return fokus is not None and damals is not None and abs(fokus - damals) > 0.02 * max(abs(damals), 0.1)
 
 
 def _schluessel(kamera: dict, groesse: tuple[int, int]) -> str:
@@ -494,7 +530,7 @@ def optik_aus_aufnahme(ordner: Path, melden=print) -> dict[str, Optik]:
         optik_merken(ablage, schluessel, optik, kamera.get("einstellung", {}).get("fokus_dioptrien"),
                      bericht["aufnahme_id"])
         ergebnis[kamera["name"]] = optik
-        melden(f"{kamera['name']} ({schluessel}): Brennweite {optik.f:.1f} px, Fehler {optik.fehler_px} px, "
+        melden(f"{kamera['name']} ({schluessel}{_am_ort(bericht)}): Brennweite {optik.f:.1f} px, Fehler {optik.fehler_px} px, "
                f"{optik.bilder} Bilder, Bildfläche zu {optik.abdeckung:.0%} abgedeckt, "
                f"Tafel in {optik.abstand_m[0]}–{optik.abstand_m[1]} m")
         if optik.abdeckung < 0.7:
@@ -515,21 +551,17 @@ def lage_aus_aufnahme(ordner: Path, melden=print) -> Lage:
     ordner = Path(ordner)
     bericht, ablage = _aufnahme(ordner)
     gemerkt = optik_laden(ablage)
-    auftraege, hinweise = [], []
+    auftraege, hinweise, schluessel_je_kamera = [], [], {}
     for kamera in bericht["kameras"]:
         video = ordner / "roh" / f"{kamera['name']}.mp4"
-        cap = cv2.VideoCapture(str(video))
-        ok, bild = cap.read()
-        cap.release()
-        if not ok:
-            raise KalibrierFehler(f"{video}: kein Bild")
-        schluessel = _schluessel(kamera, (bild.shape[1], bild.shape[0]))
+        schluessel = _schluessel(kamera, _bildgroesse(video))
         if schluessel not in gemerkt:
-            raise KalibrierFehler(f"keine Optik für {schluessel}: erst „optik“ mit diesem Handy, "
-                                  "dieser Auflösung und Ausrichtung rechnen")
+            raise KalibrierFehler(f"keine Optik für {schluessel}{_am_ort(bericht)}: erst „optik“ mit "
+                                  "diesem Handy, dieser Auflösung und Ausrichtung rechnen")
+        schluessel_je_kamera[kamera["name"]] = schluessel
         fokus = kamera.get("einstellung", {}).get("fokus_dioptrien")
         damals = gemerkt[schluessel].get("fokus_dioptrien")
-        if fokus is not None and damals is not None and abs(fokus - damals) > 0.02 * max(abs(damals), 0.1):
+        if _fokus_anders(fokus, damals):
             hinweise.append(f"{kamera['name']}: Fokus {fokus:.3f}, die Optik wurde bei {damals:.3f} gemessen")
         auftraege.append((kamera["name"], video, ordner / "roh" / f"{kamera['name']}_zeiten.csv",
                           _optik_aus_eintrag(gemerkt[schluessel])))
@@ -546,7 +578,97 @@ def lage_aus_aufnahme(ordner: Path, melden=print) -> Lage:
     (ziel / "Calib_multicam.toml").write_text(
         pose2sim_toml({n: (optiken[n], R, t) for n, (R, t) in lage.kameras.items()}), encoding="utf-8")
     (ziel / "kalibrierung.json").write_text(json.dumps(lage.bericht, ensure_ascii=False, indent=2), encoding="utf-8")
+    (ziel / HERKUNFT).unlink(missing_ok=True)          # war ihr vorher eine andere Lage zugeordnet
+    if bericht.get("ort"):
+        if len(set(schluessel_je_kamera.values())) < len(schluessel_je_kamera):
+            melden("Zwei Kameras melden denselben Gerätenamen: Die Lage gilt nur für diese Aufnahme.")
+        else:
+            fokus = {k["name"]: k.get("einstellung", {}).get("fokus_dioptrien") for k in bericht["kameras"]}
+            eintrag = {"aufnahme": bericht["aufnahme_id"], "begonnen": _wann(bericht),
+                       "gerechnet": dt.datetime.now().isoformat(timespec="seconds"),
+                       "kameras": {schluessel_je_kamera[n]: {
+                           "name": n, "optik": asdict(optiken[n]), "fokus_dioptrien": fokus[n],
+                           "R": np.asarray(R).tolist(), "t": np.asarray(t).tolist()}
+                           for n, (R, t) in lage.kameras.items()}}
+            lagen = ablage / LAGEN_ORDNER
+            lagen.mkdir(parents=True, exist_ok=True)
+            (lagen / f"{bericht['aufnahme_id']}.json").write_text(
+                json.dumps(eintrag, ensure_ascii=False, indent=2), encoding="utf-8")
+            lage_verteilen(ordner.parent, bericht["ort"], melden)
     return lage
+
+
+# ---------------------------------------------------------------- Lage den Aufnahmen zuordnen
+
+def lagen_laden(platz: Path) -> list[dict]:
+    """Alle gerechneten Lagen eines Orts, die älteste zuerst."""
+    ordner = Path(platz) / LAGEN_ORDNER
+    if not ordner.is_dir():
+        return []
+    lagen = [json.loads(p.read_text(encoding="utf-8")) for p in ordner.glob("*.json")]
+    return sorted(lagen, key=lambda e: e["begonnen"])
+
+
+def lage_zuordnen(ordner: Path, melden=print) -> dict | None:
+    """Gibt einer Aufnahme die letzte Lage ihres Orts, die vor ihr aufgenommen wurde: schreibt
+    `calibration/Calib_multicam.toml` mit ihren Kameranamen und `calibration/herkunft.json`.
+    None, wenn nichts zuzuordnen ist (ohne Ort, selbst die Lage-Aufnahme, keine passende Lage)."""
+    ordner = Path(ordner)
+    bericht, platz = _aufnahme(ordner)
+    ort = bericht.get("ort")
+    ziel = ordner / "calibration"
+    if not ort or (ziel / "kalibrierung.json").is_file():
+        return None
+    davor = [e for e in lagen_laden(platz) if e["begonnen"] <= _wann(bericht)]
+    if not davor:
+        melden(f"Kalibrierung: für den Ort „{ort}“ ist noch keine Lage gerechnet, die vor dieser "
+               "Aufnahme liegt.")
+        return None
+    lage = davor[-1]
+    kameras, warnungen = {}, []
+    for kamera in bericht["kameras"]:
+        video = ordner / "roh" / f"{kamera['name']}.mp4"
+        try:
+            schluessel = _schluessel(kamera, _bildgroesse(video))
+        except KalibrierFehler as f:
+            melden(f"Kalibrierung: nicht zugeordnet ({f}).")
+            return None
+        e = lage["kameras"].get(schluessel)
+        if e is None:
+            melden(f"Kalibrierung: nicht zugeordnet. {schluessel} war bei der Lage {lage['aufnahme']} "
+                   "nicht dabei (anderes Handy, andere Auflösung oder Ausrichtung).")
+            return None
+        fokus = kamera.get("einstellung", {}).get("fokus_dioptrien")
+        if _fokus_anders(fokus, e.get("fokus_dioptrien")):
+            warnungen.append(f"{kamera['name']}: Fokus {fokus:.3f}, bei der Lage {e['fokus_dioptrien']:.3f}")
+        kameras[kamera["name"]] = (_optik_aus_eintrag(e["optik"]), np.array(e["R"]), np.array(e["t"]))
+    if len(kameras) < 2:
+        return None
+    ziel.mkdir(exist_ok=True)
+    (ziel / "Calib_multicam.toml").write_text(pose2sim_toml(kameras), encoding="utf-8")
+    herkunft = {"ort": ort, "lage_aufnahme": lage["aufnahme"], "lage_begonnen": lage["begonnen"],
+                "zugeordnet": dt.datetime.now().isoformat(timespec="seconds"), "warnungen": warnungen}
+    (ziel / HERKUNFT).write_text(json.dumps(herkunft, ensure_ascii=False, indent=2), encoding="utf-8")
+    melden(f"Kalibrierung: Lage aus {lage['aufnahme']} (Ort „{ort}“) zugeordnet.")
+    for w in warnungen:
+        melden(f"Kalibrierung, Warnung: {w}")
+    return herkunft
+
+
+def lage_verteilen(ablage: Path, ort: str, melden=print) -> list[str]:
+    """Ordnet allen Aufnahmen des Orts in der Ablage ihre Lage (neu) zu; gibt die Namen der versorgten zurück."""
+    versorgt = []
+    for pfad in sorted(Path(ablage).glob("*/aufnahme.json")):
+        try:
+            if json.loads(pfad.read_text(encoding="utf-8")).get("ort") != ort:
+                continue
+            if lage_zuordnen(pfad.parent, melden=lambda _t: None):
+                versorgt.append(pfad.parent.name)
+        except (KalibrierFehler, ValueError, KeyError) as f:
+            melden(f"{pfad.parent.name}: nicht zugeordnet ({f})")
+    if versorgt:
+        melden(f"Lage zugeordnet: {', '.join(versorgt)}")
+    return versorgt
 
 
 def _zeigen(b: dict, melden=print) -> None:
@@ -568,12 +690,15 @@ def _zeigen(b: dict, melden=print) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if len(argv) != 2 or argv[0] not in ("optik", "lage"):
-        print("Aufruf: python -m leitstand.kern.kalibrieren optik|lage <Aufnahmeordner>", file=sys.stderr)
+    if len(argv) != 2 or argv[0] not in ("optik", "lage", "zuordnen"):
+        print("Aufruf: python -m leitstand.kern.kalibrieren optik|lage|zuordnen <Aufnahmeordner>", file=sys.stderr)
         return 2
     try:
         if argv[0] == "optik":
             if not optik_aus_aufnahme(Path(argv[1])):
+                return 1
+        elif argv[0] == "zuordnen":
+            if not lage_zuordnen(Path(argv[1])):
                 return 1
         else:
             _zeigen(lage_aus_aufnahme(Path(argv[1])).bericht)

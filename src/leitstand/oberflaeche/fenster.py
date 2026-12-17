@@ -19,13 +19,14 @@ from PySide6.QtWidgets import (
 )
 
 from ..kern import fokus as fokus_ablage
-from ..kern import protokoll
+from ..kern import orte, protokoll
 from ..kern.ablauf import Sitzung, neue_aufnahme_id
 from ..kern.geraete import AgentKamera, Einstellung, Kamera
 from ..kern.webcam import WebcamKamera, webcams_finden
 
 AUFLOESUNGEN = [(1920, 1080), (1280, 720), (640, 480)]
 BILDRATEN = [30, 60]
+NEUER_ORT = "\0neu"     # Eintrag „neuer Ort …“ in der Liste der Orte; kein gültiger Name
 
 
 class _Signale(QObject):
@@ -62,6 +63,7 @@ class Fenster(QMainWindow):
         self._laufende: set[_Aufgabe] = set()
         self.laeuft = False
         self._beschaeftigt = 0
+        self._eingestellt_fuer: str | None | bool = False   # Ort beim letzten Einstellen; False = noch nie
         standard = Path(QStandardPaths.writableLocation(QStandardPaths.MoviesLocation)
                         or Path.home()) / "multicam-recorder"
         self._bauen(ziel or standard)
@@ -119,11 +121,20 @@ class Fenster(QMainWindow):
         self.fokus = QComboBox()
         self.fokus.addItem("messen und merken", "messen_dann_fest")
         self.fokus.addItem("gemerkten Wert nehmen", "fest")
-        self.fokus.setToolTip("Für Kalibrierung mit Pose2Sim: einmal messen (Person am Platz), danach "
-                              "immer den gemerkten Wert. Gemerkt wird je Handy in <Ablage>/fokus.json.")
+        self.fokus.setToolTip("Für Kalibrierung mit Pose2Sim: einmal je Ort messen (Person am Platz), "
+                              "danach immer den gemerkten Wert. Gemerkt wird je Handy und Ort in "
+                              "<Ablage>/orte/<Ort>/fokus.json.")
         raster.addWidget(QLabel("Fokus"), 5, 0)
         raster.addWidget(self.fokus, 5, 1)
         self.ziel = QLineEdit(str(ziel))
+        self.ziel.editingFinished.connect(self._orte_laden)
+        self.ort = QComboBox()
+        self.ort.setToolTip("Fokus, Optik und Lage der Kameras gelten je Ort. Jede Aufnahme bekommt "
+                            "die letzte Lage ihres Orts als Kalibrierung für Pose2Sim.")
+        self.ort.activated.connect(self._ort_gewaehlt)
+        raster.addWidget(QLabel("Ort"), 3, 0)
+        raster.addWidget(self.ort, 3, 1)
+        self._orte_laden()
         wahl = QPushButton("…")
         wahl.clicked.connect(self._ziel_waehlen)
         raster.addWidget(QLabel("Ablage"), 2, 0)
@@ -133,11 +144,11 @@ class Fenster(QMainWindow):
         raster.addLayout(zeile, 2, 1)
         self.name = QLineEdit()
         self.name.setPlaceholderText("leer = Datum und Uhrzeit")
-        raster.addWidget(QLabel("Name"), 3, 0)
-        raster.addWidget(self.name, 3, 1)
+        raster.addWidget(QLabel("Name"), 4, 0)
+        raster.addWidget(self.name, 4, 1)
         self.loeschen = QCheckBox("nach dem Einsammeln auf den Handys löschen")
         self.loeschen.setChecked(True)
-        raster.addWidget(self.loeschen, 4, 0, 1, 2)
+        raster.addWidget(self.loeschen, 6, 0, 1, 2)
         spalte.addWidget(einst)
 
         reihe = QHBoxLayout()
@@ -170,6 +181,50 @@ class Fenster(QMainWindow):
         pfad = QFileDialog.getExistingDirectory(self, "Ablage wählen", self.ziel.text())
         if pfad:
             self.ziel.setText(pfad)
+            self._orte_laden()
+
+    # ------------------------------------------------------------------ Orte
+
+    def _orte_laden(self, waehlen: str | None = None) -> None:
+        """Füllt die Liste aus der Ablage; gewählt ist `waehlen`, sonst der zuletzt benutzte Ort."""
+        ziel = Path(self.ziel.text())
+        self.ort.clear()
+        self.ort.addItem("(ohne Ort)", None)
+        for name in orte.liste(ziel):
+            self.ort.addItem(name, name)
+        self.ort.addItem("neuer Ort …", NEUER_ORT)
+        self.ort.setCurrentIndex(max(0, self.ort.findData(waehlen or orte.zuletzt(ziel))))
+
+    def gewaehlter_ort(self) -> str | None:
+        ort = self.ort.currentData()
+        return None if ort == NEUER_ORT else ort
+
+    def _ort_gewaehlt(self, _index: int) -> None:
+        ziel = Path(self.ziel.text())
+        if self.ort.currentData() != NEUER_ORT:
+            orte.zuletzt_merken(ziel, self.gewaehlter_ort())
+            return
+        name, ok = QInputDialog.getText(self, "Neuer Ort", "Name des Orts (z. B. Buero, Raum, Garten)")
+        if not ok or not name.strip():
+            self._orte_laden()
+            return
+        uebernehmen = (ziel / fokus_ablage.DATEI).is_file() and QMessageBox.question(
+            self, "Fokus übernehmen", "Den Fokus, der bisher ohne Ort gemerkt ist, für diesen Ort "
+            "übernehmen?\n\nJa, wenn er an diesem Ort gemessen wurde.") == QMessageBox.Yes
+        self.ort_anlegen(name, uebernehmen)
+
+    def ort_anlegen(self, name: str, fokus_uebernehmen: bool = False) -> None:
+        ziel = Path(self.ziel.text())
+        try:
+            name = orte.anlegen(ziel, name, fokus_uebernehmen)
+        except orte.OrtFehler as f:
+            self.melden(str(f))
+            self._orte_laden()
+            return
+        orte.zuletzt_merken(ziel, name)
+        self._orte_laden(name)
+        self.melden(f"Ort „{name}“ angelegt" + (", Fokus übernommen." if fokus_uebernehmen else
+                    ". Fokus hier einmal „messen und merken“, dann Optik und Lage aufnehmen."))
 
     # ------------------------------------------------------------------ Hilfen
 
@@ -305,11 +360,13 @@ class Fenster(QMainWindow):
         if not kameras:
             self.melden("Keine Kamera gewählt.")
             return
-        sitzung = Sitzung(Path(self.ziel.text()), kameras)
+        sitzung = Sitzung(Path(self.ziel.text()), kameras, ort=self.gewaehlter_ort())
         e = self._einstellung()
-        self.melden(f"Einstellen: {e.breite}×{e.hoehe}, {e.bildrate} Bilder/s …")
+        self.melden(f"Einstellen: {e.breite}×{e.hoehe}, {e.bildrate} Bilder/s"
+                    + (f", Ort „{sitzung.ort}“ …" if sitzung.ort else ", ohne Ort …"))
 
         def fertig(ergebnis):
+            self._eingestellt_fuer = sitzung.ort
             for k in kameras:
                 r = ergebnis[k.schluessel()]
                 if isinstance(r, Exception):
@@ -330,12 +387,16 @@ class Fenster(QMainWindow):
         if not kameras:
             self.melden("Keine Kamera gewählt.")
             return
+        if self._eingestellt_fuer is not False and self._eingestellt_fuer != self.gewaehlter_ort():
+            # sonst nähme das Handy mit dem Fokus des vorigen Orts auf
+            self.melden("Der Ort ist seit dem Einstellen gewechselt: erst „Einstellen“, dann Start.")
+            return
         ziel = Path(self.ziel.text())
         ziel.mkdir(parents=True, exist_ok=True)
-        self.sitzung = Sitzung(ziel, kameras)
+        self.sitzung = Sitzung(ziel, kameras, ort=self.gewaehlter_ort())
         self.sitzung.einstellung = self._einstellung()
         if self.sitzung.einstellung.fokus == "fest":  # für aufnahme.json: welche Werte vorgegeben waren
-            self.sitzung.einstellung.fokus_werte = fokus_ablage.werte(ziel)
+            self.sitzung.einstellung.fokus_werte = fokus_ablage.werte(self.sitzung.platz)
         name = self.name.text().strip()
         aufnahme_id = f"{neue_aufnahme_id()}_{name}" if name else neue_aufnahme_id()
         try:

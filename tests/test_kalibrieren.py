@@ -6,6 +6,7 @@ zeigt erst eine Aufnahme (android/README.md, Prüfliste).
 
 import json
 import tomllib
+from dataclasses import asdict
 
 import cv2
 import numpy as np
@@ -228,7 +229,9 @@ def _blattecken(code_ecken, blatt):
     return np.array([null, null + 210 * x, null + 210 * x + 297 * y, null + 297 * y])
 
 
-def _aufnahme(ordner, kameras, bilder_je_kamera, zeiten, bildrate=30):
+def _aufnahme(ordner, kameras, bilder_je_kamera, zeiten, bildrate=30, ort=None, begonnen=None, geraete=None,
+              fokus=0.3):
+    """`geraete`: Kameraname → Gerätename, wenn `cam01` nicht „Handy cam01“ sein soll."""
     (ordner / "roh").mkdir(parents=True)
     for name, kamera in kameras.items():
         aus = cv2.VideoWriter(str(ordner / "roh" / f"{name}.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), bildrate, kamera.groesse)
@@ -237,9 +240,15 @@ def _aufnahme(ordner, kameras, bilder_je_kamera, zeiten, bildrate=30):
         aus.release()
         (ordner / "roh" / f"{name}_zeiten.csv").write_text(protokoll.zeiten_schreiben(zeiten[name]), encoding="utf-8")
     (ordner / "aufnahme.json").write_text(json.dumps({
-        "aufnahme_id": ordner.name,
-        "kameras": [{"name": n, "geraet": {"name": f"Handy {n}"},
-                     "einstellung": {"kamera": "0", "fokus_dioptrien": 0.3}} for n in kameras]}), encoding="utf-8")
+        "aufnahme_id": ordner.name, "ort": ort, "begonnen": begonnen,
+        "kameras": [{"name": n, "geraet": {"name": (geraete or {}).get(n, f"Handy {n}")},
+                     "einstellung": {"kamera": "0", "fokus_dioptrien": fokus}} for n in kameras]}), encoding="utf-8")
+
+
+def _leere_aufnahme(ordner, kameras, **mehr):
+    """Aufnahme mit drei leeren Bildern je Kamera: genug, um ihr eine Lage zuzuordnen."""
+    _aufnahme(ordner, kameras, {n: [_bild(k, [])] * 3 for n, k in kameras.items()},
+              {n: [0, 33_000_000, 66_000_000] for n in kameras}, **mehr)
 
 
 def test_von_der_aufnahme_bis_zur_datei(tmp_path):
@@ -261,9 +270,11 @@ def test_von_der_aufnahme_bis_zur_datei(tmp_path):
             bilder[name].append(_bild(kamera, [(vorlage, (ecken_kamera - kamera.t) @ kamera.R)]))
     optik_ordner = tmp_path / "ablage" / "2026-12-17_optik"
     zeiten = {n: [int(i * 1e9 / 5) for i in range(24)] for n in kameras}
-    _aufnahme(optik_ordner, kameras, bilder, zeiten, bildrate=5)     # gerechnet wird mit 5 Bildern je Sekunde
+    _aufnahme(optik_ordner, kameras, bilder, zeiten, bildrate=5,     # gerechnet wird mit 5 Bildern je Sekunde
+              ort="Raum", begonnen="2026-12-17T10:00:00")
     assert kalibrieren.main(["optik", str(optik_ordner)]) == 0
-    gemerkt = kalibrieren.optik_laden(tmp_path / "ablage")
+    assert kalibrieren.optik_laden(tmp_path / "ablage") == {}      # nicht ohne Ort, sondern beim Ort
+    gemerkt = kalibrieren.optik_laden(tmp_path / "ablage" / "orte" / "Raum")
     assert set(gemerkt) == {"Handy cam01/0@540x960", "Handy cam02/0@540x960"}
     for name, eintrag in gemerkt.items():
         assert abs(eintrag["matrix"][0][0] / 700 - 1) < 0.03 and eintrag["fehler_px"] < 0.8, (name, eintrag)
@@ -282,8 +293,25 @@ def test_von_der_aufnahme_bis_zur_datei(tmp_path):
             bilder[name].append(_bild(kamera, [(boden_vorlage.bild(4.0), _blattecken(boden_ecken(stelle, dreh), boden_vorlage)),
                                                (lage_vorlage.bild(4.0), _blattecken(getragen, lage_vorlage))]))
     ordner = tmp_path / "ablage" / "2026-12-17_lage"
-    _aufnahme(ordner, kameras, bilder, zeiten)
+    _aufnahme(ordner, kameras, bilder, zeiten, ort="Raum", begonnen="2026-12-17T10:05:00")
+    # Schon da, als die Lage gerechnet wird: eine Aufnahme danach am selben Ort (Handys in anderer
+    # Reihenfolge), eine davor und eine an einem anderen Ort
+    vertauscht = {"cam01": kameras["cam02"], "cam02": kameras["cam01"]}
+    andersherum = {"cam01": "Handy cam02", "cam02": "Handy cam01"}
+    ablage = tmp_path / "ablage"
+    _leere_aufnahme(ablage / "danach", vertauscht, ort="Raum", begonnen="2026-12-17T10:20:00", geraete=andersherum)
+    _leere_aufnahme(ablage / "davor", kameras, ort="Raum", begonnen="2026-12-17T09:00:00")
+    _leere_aufnahme(ablage / "woanders", kameras, ort="Buero", begonnen="2026-12-17T11:00:00")
     assert kalibrieren.main(["lage", str(ordner)]) == 0
+    for name in ("davor", "woanders"):
+        assert not (ablage / name / "calibration").exists()
+    herkunft = json.loads((ablage / "danach" / "calibration" / "herkunft.json").read_text(encoding="utf-8"))
+    assert herkunft["lage_aufnahme"] == ordner.name and herkunft["ort"] == "Raum" and not herkunft["warnungen"]
+    lage_datei = tomllib.loads((ordner / "calibration" / "Calib_multicam.toml").read_text(encoding="utf-8"))
+    danach = tomllib.loads((ablage / "danach" / "calibration" / "Calib_multicam.toml").read_text(encoding="utf-8"))
+    assert danach["cam01"]["translation"] == lage_datei["cam02"]["translation"]      # dasselbe Handy
+    assert danach["cam02"]["rotation"] == lage_datei["cam01"]["rotation"] and danach["cam01"]["name"] == "cam01"
+    assert not (ordner / "calibration" / "herkunft.json").exists()                   # die Lage-Aufnahme selbst
     b = json.loads((ordner / "calibration" / "kalibrierung.json").read_text(encoding="utf-8"))
     assert b["boden"]["stellen"] == 3 and b["aufnahme"] == ordner.name
     wahr = np.linalg.norm(kameras["cam01"].ort - kameras["cam02"].ort)
@@ -302,3 +330,60 @@ def test_lage_ohne_gemerkte_optik(tmp_path):
     assert kalibrieren.main(["lage", str(ordner)]) == 1
     assert kalibrieren.main(["optik", str(ordner)]) == 1          # keine Tafel im Bild
     assert kalibrieren.main(["unsinn"]) == 2
+
+
+# ---------------------------------------------------------------- Lage den Aufnahmen eines Orts zuordnen
+
+def _lage_ablegen(ablage, ort, aufnahme, begonnen, kameras, fokus=0.3, versatz=0.0):
+    """Legt eine Lage so ab, wie `lage_aus_aufnahme` es tut; `versatz` macht sie von anderen unterscheidbar."""
+    ordner = ablage / "orte" / ort / "lagen"
+    ordner.mkdir(parents=True, exist_ok=True)
+    (ordner / f"{aufnahme}.json").write_text(json.dumps({
+        "aufnahme": aufnahme, "begonnen": begonnen, "gerechnet": "2026-12-17T23:00:00",
+        "kameras": {f"Handy {n}/0@{k.groesse[0]}x{k.groesse[1]}": {
+            "name": n, "optik": asdict(k.optik()), "fokus_dioptrien": fokus,
+            "R": k.R.tolist(), "t": (k.t + versatz).tolist()} for n, k in kameras.items()}}), encoding="utf-8")
+
+
+def _zwei_kleine():
+    kw = dict(f=700.0, groesse=(540, 960), D=(0.03, -0.05, 0.0, 0.0))
+    return {"cam01": Kamera([-1.2, -1.9, 1.7], [0.3, 0.3, 0.5], **kw),
+            "cam02": Kamera([1.5, -1.7, 1.8], [0.3, 0.3, 0.5], **kw)}
+
+
+def test_aufnahme_bekommt_die_letzte_lage_davor(tmp_path):
+    kameras, ablage, meldungen = _zwei_kleine(), tmp_path / "ablage", []
+    _lage_ablegen(ablage, "Raum", "lage_frueh", "2026-12-17T10:00:00", kameras)
+    _lage_ablegen(ablage, "Raum", "lage_spaet", "2026-12-17T12:00:00", kameras, versatz=1.0)
+    _leere_aufnahme(ablage / "a", kameras, ort="Raum", begonnen="2026-12-17T11:00:00")
+    _leere_aufnahme(ablage / "b", kameras, ort="Raum", begonnen="2026-12-17T13:00:00")
+    _leere_aufnahme(ablage / "c", kameras, ort="Raum", begonnen="2026-12-17T09:00:00")
+    _leere_aufnahme(ablage / "ohne", kameras, begonnen="2026-12-17T13:00:00")
+
+    assert kalibrieren.lage_zuordnen(ablage / "a", meldungen.append)["lage_aufnahme"] == "lage_frueh"
+    assert kalibrieren.main(["zuordnen", str(ablage / "b")]) == 0
+    t = {n: tomllib.loads((ablage / n / "calibration" / "Calib_multicam.toml").read_text(encoding="utf-8"))
+         ["cam01"]["translation"] for n in "ab"}
+    assert np.allclose(t["a"], kameras["cam01"].t) and np.allclose(t["b"], kameras["cam01"].t + 1.0)
+    assert kalibrieren.lage_zuordnen(ablage / "c", meldungen.append) is None      # vor der ersten Lage
+    assert kalibrieren.lage_zuordnen(ablage / "ohne", meldungen.append) is None   # ohne Ort
+    assert not (ablage / "c" / "calibration").exists() and not (ablage / "ohne" / "calibration").exists()
+    assert any("noch keine Lage" in m for m in meldungen)
+    assert kalibrieren.lage_verteilen(ablage, "Raum", meldungen.append) == ["a", "b"]
+
+
+def test_zuordnen_nur_wenn_handys_und_aufloesung_passen(tmp_path):
+    kameras, ablage, meldungen = _zwei_kleine(), tmp_path / "ablage", []
+    _lage_ablegen(ablage, "Raum", "lage", "2026-12-17T10:00:00", kameras)
+    quer = {n: Kamera(k.ort, [0.3, 0.3, 0.5], f=700.0, groesse=(960, 540)) for n, k in kameras.items()}
+    _leere_aufnahme(ablage / "quer", quer, ort="Raum", begonnen="2026-12-17T11:00:00")
+    _leere_aufnahme(ablage / "fremd", kameras, ort="Raum", begonnen="2026-12-17T11:00:00",
+                    geraete={"cam02": "Anderes Handy"})
+    _leere_aufnahme(ablage / "fokus", kameras, ort="Raum", begonnen="2026-12-17T11:00:00", fokus=0.9)
+    assert kalibrieren.lage_zuordnen(ablage / "quer", meldungen.append) is None
+    assert kalibrieren.lage_zuordnen(ablage / "fremd", meldungen.append) is None
+    assert "Anderes Handy/0@540x960" in meldungen[-1]
+    assert not (ablage / "quer" / "calibration").exists() and not (ablage / "fremd" / "calibration").exists()
+    # anderer Fokus: zugeordnet, aber mit Warnung
+    herkunft = kalibrieren.lage_zuordnen(ablage / "fokus", meldungen.append)
+    assert len(herkunft["warnungen"]) == 2 and "Fokus 0.900" in herkunft["warnungen"][0]

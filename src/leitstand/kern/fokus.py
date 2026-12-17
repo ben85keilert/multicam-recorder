@@ -8,7 +8,8 @@ Der Wert ist das, was das Handy als `fokus_dioptrien` meldet. Bei `fokus_kalibri
 UNCALIBRATED ist das keine physikalische Einheit (Android-Doku zu
 LENS_INFO_FOCUS_DISTANCE_CALIBRATION); als derselbe Wert für dasselbe Gerät taugt er trotzdem.
 
-Die Datei liegt in der Ablage (`<Ziel>/fokus.json`), nicht im Repo.
+Die Datei liegt in der Ablage, nicht im Repo: je Ort in `<Ziel>/orte/<Ort>/fokus.json` (orte.py),
+ohne Ort in `<Ziel>/fokus.json`.
 """
 
 from __future__ import annotations
