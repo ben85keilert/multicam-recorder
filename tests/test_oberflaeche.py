@@ -47,3 +47,31 @@ def test_aufnahme_ueber_die_knoepfe(tmp_path, attrappe):
     finally:
         f.close()
         app.processEvents()
+
+
+def test_gemerkter_fokus_steht_im_bericht(tmp_path, attrappe):
+    """„gemerkten Wert nehmen“: aufnahme.json nennt die vorgegebenen Werte (Test11B, 17.12.2026: leer)."""
+    app = QApplication.instance() or QApplication([])
+    ablage = tmp_path / "ablage"
+    ablage.mkdir()
+    (ablage / "fokus.json").write_text(json.dumps({"Attrappe/0": {"fokus_dioptrien": 2.5}}), encoding="utf-8")
+    f = Fenster(ziel=ablage, suchen=False)
+    try:
+        f.kamera_hinzufuegen(AgentKamera("127.0.0.1", attrappe.http_port), "lokal")
+        f.aufloesung.setCurrentIndex(2)
+        f.fokus.setCurrentIndex(f.fokus.findData("fest"))
+        f.k_einstellen.click()
+        assert warten(lambda: f._beschaeftigt == 0 and "eingestellt" in f.tafel.item(0, 3).text())
+        f.name.setText("fest")
+        f.k_start.click()
+        assert warten(lambda: f.laeuft)
+        time.sleep(2.0)
+        f.k_stopp.click()
+        assert warten(lambda: "Fertig" in f.protokoll.toPlainText(), 30), f.protokoll.toPlainText()
+        bericht = json.loads((next(ablage.glob("*_fest")) / "aufnahme.json").read_text(encoding="utf-8"))
+        assert bericht["einstellung"]["fokus"] == "fest"
+        assert bericht["einstellung"]["fokus_werte"] == {"Attrappe/0": 2.5}
+        assert bericht["kameras"][0]["einstellung"]["fokus_dioptrien"] == 2.5
+    finally:
+        f.close()
+        app.processEvents()

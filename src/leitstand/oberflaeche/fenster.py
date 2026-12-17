@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from ..kern import fokus as fokus_ablage
 from ..kern import protokoll
 from ..kern.ablauf import Sitzung, neue_aufnahme_id
 from ..kern.geraete import AgentKamera, Einstellung, Kamera
@@ -333,6 +334,8 @@ class Fenster(QMainWindow):
         ziel.mkdir(parents=True, exist_ok=True)
         self.sitzung = Sitzung(ziel, kameras)
         self.sitzung.einstellung = self._einstellung()
+        if self.sitzung.einstellung.fokus == "fest":  # für aufnahme.json: welche Werte vorgegeben waren
+            self.sitzung.einstellung.fokus_werte = fokus_ablage.werte(ziel)
         name = self.name.text().strip()
         aufnahme_id = f"{neue_aufnahme_id()}_{name}" if name else neue_aufnahme_id()
         try:
