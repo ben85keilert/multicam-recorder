@@ -14,7 +14,8 @@ Plan und Stand: [`docs/plan.md`](docs/plan.md).
 | Ordner | Was |
 |---|---|
 | `protokoll/` | Vertrag zwischen Leitgerät und Kamera-Agent, Beispielnachrichten für alle Seiten |
-| `src/leitstand/kern/` | Leitlogik ohne Oberfläche: Uhr, Agenten, Webcams, Ablauf, Prüfen, Zuschnitt, Attrappe |
+| `src/leitstand/kern/` | Leitlogik ohne Oberfläche: Uhr, Agenten, Webcams, Ablauf, Prüfen, Zuschnitt, Kalibrieren, Attrappe |
+| `docs/tafeln/` | Vorlagen zum Ausdrucken für das Kalibrieren (A4, in 100 %) |
 | `src/leitstand/oberflaeche/` | Fenster (PySide6) |
 | `android/` | Kamera-Agent für Android (Kotlin, Camera2) |
 | `tests/` | Prüfungen mit Testbildern und Attrappen, ohne Kamera und ohne Handy |
@@ -26,6 +27,8 @@ uv sync                                         # .venv (Python 3.12)
 uv run leitstand                                # Fenster
 uv run python -m leitstand.kern.attrappe        # Attrappe eines Handys (zweites Terminal)
 uv run pytest                                   # Prüfungen
+uv run python -m leitstand.kern.kalibrieren optik <Aufnahme>   # Optik je Handy aus einem Video der Tafel
+uv run python -m leitstand.kern.kalibrieren lage <Aufnahme>    # Lage der Kameras aus einem Video der Blätter
 git config core.hooksPath .githooks             # einmal nach dem Klonen: Hook gegen Videos im Repo
 ```
 

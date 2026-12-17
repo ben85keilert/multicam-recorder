@@ -10,6 +10,7 @@ Protokoll: `protokoll/vertrag.md`.
 uv run pytest                                   # alle Prüfungen (≈ 15 s)
 uv run leitstand                                # Fenster
 uv run python -m leitstand.kern.attrappe        # Attrappe eines Handys
+uv run python -m leitstand.kern.tafel docs/tafeln   # Vorlagen neu schreiben (nach Änderung in tafel.py)
 cd android && ./gradlew assembleDebug testDebugUnitTest   # App bauen und prüfen
 ```
 

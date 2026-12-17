@@ -1,0 +1,587 @@
+"""Kalibrieren für Pose2Sim: Optik je Handy, Lage der Kameras je Aufbau (docs/plan.md, M4a).
+
+**Optik** (einmal je Handy, Fokus und Auflösung): Die ChArUco-Tafel (`tafel.py`) wird vor der
+Kamera bewegt. Gerechnet wird wie in Pose2Sim 0.10.50 (`calibration.py`, `calibrate_intrinsics`:
+`cv2.calibrateCamera` mit `CALIB_FIX_K3`), aber ohne Fenster zum Bestätigen. Das Ergebnis liegt in
+der Ablage (`<Ziel>/optik.json`), nicht im Repo.
+
+**Lage** (bei jedem Aufbau): Ein Blatt mit einem großen Code wird durch den Raum getragen, alle
+Kameras filmen gleichzeitig. Pose2Sim nennt das für die Forschung empfohlen, hat es aber nicht
+gebaut (`calibration.py` Zeile 914: `NotImplementedError`). Hier geht es, weil jedes Bild eine
+Zeit in der Uhr des Leitstands trägt:
+
+1. Je Kamerapaar: Ecken des Codes zur selben Zeit (die zweite Kamera wird zwischen ihren beiden
+   Nachbarbildern auf die Zeit der ersten umgerechnet), daraus die gegenseitige Lage über die
+   Epipolargeometrie (`cv2.findEssentialMat`, `recoverPose`), verfeinert auf den kleinsten
+   Sampson-Abstand.
+2. Maßstab aus der bekannten Seitenlänge des Codes.
+3. Boden: das zweite Blatt liegt an mehreren Stellen flach; durch seine Ecken geht die Ebene.
+   Nullpunkt ist die erste Stelle, Z zeigt nach oben (wie `object_coords_3d` in Pose2Sim).
+
+Bei mehr als zwei Kameras werden die Paare verkettet; ein Ausgleich über alle Kameras zugleich
+fehlt noch. **Stand 17.12.2026: nur an künstlichen Daten geprüft (`tests/test_kalibrieren.py`),
+an keiner echten Aufnahme.**
+
+    uv run python -m leitstand.kern.kalibrieren optik <Aufnahmeordner>
+    uv run python -m leitstand.kern.kalibrieren lage <Aufnahmeordner>
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import itertools
+import json
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from . import protokoll, tafel
+
+OPTIK_DATEI = "optik.json"
+CODE_M = tafel.CODE_MM / 1000
+
+
+class KalibrierFehler(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- Erkennen
+
+def _parameter() -> cv2.aruco.DetectorParameters:
+    p = cv2.aruco.DetectorParameters()
+    p.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+    return p
+
+
+def tafel_finden(grau: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Ecken der Optik-Tafel in einem Bild: (N × 2 Pixel, N Nummern)."""
+    ecken, nummern, _, _ = cv2.aruco.CharucoDetector(tafel.optik_tafel(), detectorParams=_parameter()).detectBoard(grau)
+    if nummern is None or len(nummern) == 0:
+        return np.zeros((0, 2)), np.zeros(0, int)
+    return np.asarray(ecken, np.float64).reshape(-1, 2), np.asarray(nummern).flatten().astype(int)
+
+
+def codes_finden(grau: np.ndarray) -> dict[int, np.ndarray]:
+    """Die Blätter für Lage und Boden in einem Bild: Nummer → 4 × 2 Pixel."""
+    gefunden, nummern, _ = cv2.aruco.ArucoDetector(tafel.woerterbuch(), _parameter()).detectMarkers(grau)
+    if nummern is None:
+        return {}
+    return {int(n): np.asarray(e, np.float64).reshape(4, 2)
+            for e, n in zip(gefunden, np.asarray(nummern).flatten())
+            if int(n) in (tafel.CODE_LAGE, tafel.CODE_BODEN)}
+
+
+def _bilder(video: Path, jedes: int = 1):
+    cap = cv2.VideoCapture(str(video))
+    if not cap.isOpened():
+        raise KalibrierFehler(f"{video} lässt sich nicht lesen")
+    nummer = 0
+    try:
+        while cap.grab():
+            if nummer % jedes == 0:
+                ok, bild = cap.retrieve()
+                if ok:
+                    yield nummer, cv2.cvtColor(bild, cv2.COLOR_BGR2GRAY)
+            nummer += 1
+    finally:
+        cap.release()
+
+
+# ---------------------------------------------------------------- Optik
+
+@dataclass
+class Optik:
+    breite: int
+    hoehe: int
+    matrix: list[list[float]]
+    verzeichnung: list[float]            # k1, k2, p1, p2
+    fehler_px: float = 0.0
+    bilder: int = 0
+    abdeckung: float = 0.0               # Anteil der Bildfläche (Raster 4 × 6), in dem Ecken lagen
+    abstand_m: list[float] = field(default_factory=list)   # nächste und fernste Lage der Tafel
+
+    @property
+    def K(self) -> np.ndarray:
+        return np.array(self.matrix, np.float64)
+
+    @property
+    def D(self) -> np.ndarray:
+        return np.array(self.verzeichnung, np.float64)
+
+    @property
+    def f(self) -> float:
+        return float((self.matrix[0][0] + self.matrix[1][1]) / 2)
+
+
+def _auswahl(sichten: list[tuple[np.ndarray, np.ndarray]], groesse: tuple[int, int], hoechstens: int):
+    """Wählt Bilder, in denen die Tafel möglichst verschieden liegt (Ort im Bild und Größe)."""
+    if len(sichten) <= hoechstens:
+        return list(sichten)
+    merkmal = np.array([[e[:, 0].mean() / groesse[0], e[:, 1].mean() / groesse[1],
+                         np.log(e.std(axis=0).mean() + 1.0) / 3] for e, _ in sichten])
+    gewaehlt = [int(np.argmax([len(n) for _, n in sichten]))]
+    abstand = np.linalg.norm(merkmal - merkmal[gewaehlt[0]], axis=1)
+    while len(gewaehlt) < hoechstens:
+        naechste = int(np.argmax(abstand))
+        gewaehlt.append(naechste)
+        abstand = np.minimum(abstand, np.linalg.norm(merkmal - merkmal[naechste], axis=1))
+    return [sichten[i] for i in sorted(gewaehlt)]
+
+
+def optik_rechnen(sichten: list[tuple[np.ndarray, np.ndarray]], groesse: tuple[int, int],
+                  hoechstens: int = 60) -> Optik:
+    """Optik aus erkannten Tafel-Ecken; `sichten` = je Bild (N × 2 Pixel, N Nummern), `groesse` = (Breite, Höhe)."""
+    sichten = [(e, n) for e, n in sichten if len(n) >= 8]
+    if len(sichten) < 10:
+        raise KalibrierFehler(f"Tafel nur in {len(sichten)} Bildern mit mindestens 8 Ecken erkannt, "
+                              "nötig sind 10 (besser 30)")
+    sichten = _auswahl(sichten, groesse, hoechstens)
+    alle = tafel.optik_tafel().getChessboardCorners()
+
+    def rechnen(auswahl):
+        obj = [alle[n].astype(np.float32) for _, n in auswahl]
+        img = [e.astype(np.float32).reshape(-1, 1, 2) for e, _ in auswahl]
+        rms, K, D, rvecs, tvecs = cv2.calibrateCamera(obj, img, groesse, None, None, flags=cv2.CALIB_FIX_K3)
+        je_bild = []
+        for o, i, r, t in zip(obj, img, rvecs, tvecs):
+            p, _ = cv2.projectPoints(o, r, t, K, D)
+            je_bild.append(float(np.sqrt(np.mean(np.sum((p - i) ** 2, axis=2)))))
+        return rms, K, D, tvecs, np.array(je_bild)
+
+    rms, K, D, tvecs, je_bild = rechnen(sichten)
+    gut = je_bild <= 3 * np.median(je_bild)
+    if not gut.all() and gut.sum() >= 10:              # einzelne verwackelte Bilder einmal aussortieren
+        sichten = [s for s, g in zip(sichten, gut) if g]
+        rms, K, D, tvecs, je_bild = rechnen(sichten)
+    raster = np.zeros((6, 4), bool)
+    for e, _ in sichten:
+        raster[np.clip((e[:, 1] / groesse[1] * 6).astype(int), 0, 5),
+               np.clip((e[:, 0] / groesse[0] * 4).astype(int), 0, 3)] = True
+    weite = [float(np.linalg.norm(t)) for t in tvecs]
+    return Optik(groesse[0], groesse[1], K.tolist(), [float(x) for x in D.flatten()[:4]],
+                 round(float(rms), 3), len(sichten), round(float(raster.mean()), 2),
+                 [round(min(weite), 2), round(max(weite), 2)])
+
+
+def optik_aus_video(video: Path, bilder_je_s: float = 5.0) -> Optik:
+    cap = cv2.VideoCapture(str(video))
+    rate = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    cap.release()
+    sichten, groesse = [], None
+    for _, grau in _bilder(video, max(1, int(round(rate / bilder_je_s)))):
+        groesse = (grau.shape[1], grau.shape[0])
+        sichten.append(tafel_finden(grau))
+    if groesse is None:
+        raise KalibrierFehler(f"{video}: kein Bild")
+    return optik_rechnen(sichten, groesse)
+
+
+def optik_schluessel(geraet: str, kamera: str, breite: int, hoehe: int) -> str:
+    return f"{geraet}/{kamera}@{breite}x{hoehe}"
+
+
+def optik_laden(ziel: Path) -> dict[str, dict]:
+    pfad = Path(ziel) / OPTIK_DATEI
+    return json.loads(pfad.read_text(encoding="utf-8")) if pfad.is_file() else {}
+
+
+def optik_merken(ziel: Path, schluessel: str, optik: Optik, fokus: float | None, aufnahme: str) -> None:
+    alle = optik_laden(ziel)
+    alle[schluessel] = {**asdict(optik), "fokus_dioptrien": fokus, "aufnahme": aufnahme,
+                        "gerechnet": dt.datetime.now().isoformat(timespec="seconds")}
+    Path(ziel).mkdir(parents=True, exist_ok=True)
+    (Path(ziel) / OPTIK_DATEI).write_text(json.dumps(alle, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _optik_aus_eintrag(e: dict) -> Optik:
+    return Optik(**{k: e[k] for k in Optik.__dataclass_fields__ if k in e})
+
+
+# ---------------------------------------------------------------- Lage
+
+@dataclass
+class Spur:
+    """Was eine Kamera von den Blättern gesehen hat."""
+
+    name: str
+    zeiten_ns: np.ndarray                          # je Bild, Uhr des Leitstands
+    codes: dict[int, dict[int, np.ndarray]]        # Bild → {Nummer: 4 × 2 Pixel}
+    optik: Optik
+
+    def normiert(self) -> dict[int, dict[int, np.ndarray]]:
+        """Ecken ohne Verzeichnung, in Einheiten der Brennweite."""
+        return {b: {n: cv2.undistortPoints(e.reshape(-1, 1, 2), self.optik.K, self.optik.D).reshape(4, 2)
+                    for n, e in je.items()} for b, je in self.codes.items()}
+
+
+@dataclass
+class Lage:
+    kameras: dict[str, tuple[np.ndarray, np.ndarray]]   # Name → (R, t): Kamera = R · Welt + t, in m
+    bericht: dict
+
+
+def _gleichzeitig(a: Spur, b: Spur):
+    """Ecken beider Kameras zur Zeit der Bilder von `a`; `b` wird zwischen Nachbarbildern umgerechnet."""
+    na, nb = a.normiert(), b.normiert()
+    zb = np.asarray(b.zeiten_ns, np.int64)
+    takt = float(np.median(np.diff(zb))) if len(zb) > 1 else 0.0
+    pa, pb, nummern, bilder = [], [], [], []
+    for bild in sorted(na):
+        if bild >= len(a.zeiten_ns):
+            continue
+        t = int(a.zeiten_ns[bild])
+        j = int(np.searchsorted(zb, t, side="right")) - 1
+        if j < 0 or j + 1 >= len(zb) or zb[j + 1] - zb[j] > 1.6 * takt:
+            continue
+        w = (t - zb[j]) / (zb[j + 1] - zb[j])
+        for nummer, ecken in na[bild].items():
+            if nummer in nb.get(j, {}) and nummer in nb.get(j + 1, {}):
+                pa.append(ecken)
+                pb.append((1 - w) * nb[j][nummer] + w * nb[j + 1][nummer])
+                nummern.append(nummer)
+                bilder.append(bild)
+    return np.array(pa).reshape(-1, 4, 2), np.array(pb).reshape(-1, 4, 2), np.array(nummern, int), np.array(bilder, int)
+
+
+def _sampson(R: np.ndarray, t: np.ndarray, x1: np.ndarray, x2: np.ndarray) -> np.ndarray:
+    E = np.array([[0, -t[2], t[1]], [t[2], 0, -t[0]], [-t[1], t[0], 0]]) @ R
+    h1 = np.c_[x1, np.ones(len(x1))]
+    h2 = np.c_[x2, np.ones(len(x2))]
+    e1, e2 = h1 @ E.T, h2 @ E
+    return np.sum(h2 * e1, axis=1) / np.sqrt(e1[:, 0] ** 2 + e1[:, 1] ** 2 + e2[:, 0] ** 2 + e2[:, 1] ** 2)
+
+
+def _verfeinern(R: np.ndarray, t: np.ndarray, x1: np.ndarray, x2: np.ndarray, runden: int = 12):
+    """Gauß-Newton über Drehung (3) und Richtung der Verschiebung (2), kleinster Sampson-Abstand."""
+    t = t / np.linalg.norm(t)
+    for _ in range(runden):
+        basis = np.linalg.svd(t[None])[2][1:].T                  # 3 × 2, senkrecht auf t
+
+        def rest(p, R=R, t=t, basis=basis):
+            tn = t + basis @ p[3:]
+            return _sampson(R @ cv2.Rodrigues(p[:3].reshape(3, 1))[0], tn / np.linalg.norm(tn), x1, x2)
+
+        r0 = rest(np.zeros(5))
+        J = np.stack([(rest(np.eye(5)[k] * 1e-6) - r0) / 1e-6 for k in range(5)], axis=1)
+        schritt = np.linalg.lstsq(J, -r0, rcond=None)[0]
+        if np.sum(rest(schritt) ** 2) >= np.sum(r0 ** 2):
+            break
+        tn = t + basis @ schritt[3:]
+        R, t = R @ cv2.Rodrigues(schritt[:3].reshape(3, 1))[0], tn / np.linalg.norm(tn)
+        if np.linalg.norm(schritt) < 1e-9:
+            break
+    return R, t
+
+
+def _dreieck(R: np.ndarray, t: np.ndarray, x1: np.ndarray, x2: np.ndarray) -> np.ndarray:
+    """Punkte im Raum (Koordinaten der ersten Kamera) aus beiden Blickstrahlen."""
+    P1 = np.hstack([np.eye(3), np.zeros((3, 1))])
+    P2 = np.hstack([R, t.reshape(3, 1)])
+    X = cv2.triangulatePoints(P1, P2, x1.T.astype(np.float64), x2.T.astype(np.float64))
+    return (X[:3] / X[3]).T
+
+
+def _streuung(werte: np.ndarray) -> dict:
+    return {"median": round(float(np.median(werte)), 2), "p16": round(float(np.percentile(werte, 16)), 2),
+            "p84": round(float(np.percentile(werte, 84)), 2)}
+
+
+def _paar(a: Spur, b: Spur, mindestens: int = 30) -> dict | None:
+    """Lage von `b` gegen `a` (x_b = R · x_a + t, in m) und was dabei im Raum gemessen wurde."""
+    pa, pb, nummern, bilder = _gleichzeitig(a, b)
+    if len(pa) < mindestens:
+        return None
+    f = (a.optik.f + b.optik.f) / 2
+    x1, x2 = pa.reshape(-1, 2), pb.reshape(-1, 2)
+    E, maske = cv2.findEssentialMat(x1, x2, np.eye(3), method=cv2.RANSAC, prob=0.999, threshold=2.0 / f)
+    if E is None or E.shape != (3, 3):
+        raise KalibrierFehler(f"{a.name}–{b.name}: keine Lage gefunden (Blatt zu wenig bewegt?)")
+    _, R, t, _ = cv2.recoverPose(E, x1, x2, np.eye(3), mask=maske)
+    t = t.flatten()
+    for grenze in (4.0, 3.0):                                   # stimmige Punkte, zweimal neu gewählt
+        stimmig = np.abs(_sampson(R, t / np.linalg.norm(t), x1, x2)) * f < grenze
+        if stimmig.sum() < 4 * mindestens // 2:
+            raise KalibrierFehler(f"{a.name}–{b.name}: zu wenige stimmige Punkte ({int(stimmig.sum())})")
+        R, t = _verfeinern(R, t, x1[stimmig], x2[stimmig])
+    stimmig = (np.abs(_sampson(R, t, x1, x2)) * f < 3.0).reshape(-1, 4).all(axis=1)
+    X = _dreieck(R, t, x1, x2).reshape(-1, 4, 3)
+    vorn = (X[:, :, 2] > 0).all(axis=1) & ((X @ R.T + t)[:, :, 2] > 0).all(axis=1)
+    gut = stimmig & vorn
+    if gut.sum() < mindestens // 2:
+        raise KalibrierFehler(f"{a.name}–{b.name}: nur {int(gut.sum())} brauchbare Bilder")
+
+    def seiten(P):
+        return np.linalg.norm(P - np.roll(P, -1, axis=1), axis=2)
+
+    fuer_massstab = gut & (nummern == tafel.CODE_LAGE)
+    if fuer_massstab.sum() < 10:
+        fuer_massstab = gut
+    massstab = CODE_M / float(np.median(seiten(X[fuer_massstab])))
+    X, t = X * massstab, t * massstab
+    # Fehler im Bild: Punkt zurück in beide Kameras, in Pixel der mittleren Brennweite
+    za = X[..., :2] / X[..., 2:]
+    Xb = X @ R.T + t
+    zb = Xb[..., :2] / Xb[..., 2:]
+    fehler = np.sqrt((np.sum((za - pa) ** 2, axis=2) + np.sum((zb - pb) ** 2, axis=2)) / 2)[gut] * f
+    diagonalen = np.concatenate([np.linalg.norm(X[gut][:, 0] - X[gut][:, 2], axis=1),
+                                 np.linalg.norm(X[gut][:, 1] - X[gut][:, 3], axis=1)])
+    boden = gut & (nummern == tafel.CODE_BODEN)
+    return {
+        "a": a.name, "b": b.name, "R": R, "t": t, "X": X[gut], "nummern": nummern[gut], "bilder_a": bilder[gut],
+        "bericht": {
+            "a": a.name, "b": b.name, "bilder": int(len(pa)), "brauchbar": int(gut.sum()),
+            "fehler_px": {"median": round(float(np.median(fehler)), 2),
+                          "p90": round(float(np.percentile(fehler, 90)), 2)},
+            "seite_mm": _streuung(seiten(X[fuer_massstab]).flatten() * 1000),
+            "diagonale_mm": {**_streuung(diagonalen * 1000), "soll": round(tafel.CODE_MM * 2 ** 0.5, 2)},
+            "boden_seite_mm": (_streuung(seiten(X[boden]).flatten() * 1000)
+                               if boden.sum() and (fuer_massstab & ~boden).sum() >= 10 else None),
+        },
+    }
+
+
+def _boden(X: np.ndarray, bilder: np.ndarray, kamera_orte: np.ndarray, warnungen: list[str]):
+    """Welt aus dem Bodenblatt: (Rw, Nullpunkt, Bericht) mit Welt = Rw · (Punkt − Nullpunkt)."""
+    stellen: list[list[np.ndarray]] = []
+    for nr in np.argsort(bilder):
+        mitte = X[nr].mean(axis=0)
+        for s in stellen:
+            if np.linalg.norm(np.mean([p.mean(axis=0) for p in s], axis=0) - mitte) < 0.04:
+                s.append(X[nr])
+                break
+        else:
+            stellen.append([X[nr]])
+    ruhe = [np.median(np.array(s), axis=0) for s in stellen if len(s) >= 15]      # ≥ 0,5 s am selben Ort
+    if not ruhe:
+        warnungen.append("Bodenblatt nirgends ruhig von zwei Kameras gesehen: Welt = erste Kamera, "
+                         "Z nach oben nur, wenn sie waagerecht steht")
+        return np.array([[1.0, 0, 0], [0, 0, 1], [0, -1, 0]]), np.zeros(3), {"art": "ohne", "stellen": 0}
+    punkte = np.concatenate(ruhe)
+    mitten = np.array([r.mean(axis=0) for r in ruhe])
+    breit = np.linalg.svd(mitten - mitten.mean(axis=0), compute_uv=False) if len(ruhe) >= 3 else np.zeros(3)
+    if len(ruhe) >= 3 and breit[1] > 0.15:
+        schwer = punkte.mean(axis=0)
+        normale = np.linalg.svd(punkte - schwer)[2][2]
+        art = "ebene"
+    else:
+        schwer = ruhe[0].mean(axis=0)
+        normale = np.cross(ruhe[0][1] - ruhe[0][0], ruhe[0][3] - ruhe[0][0])
+        normale /= np.linalg.norm(normale)
+        art = "ein_blatt"
+        warnungen.append(f"Bodenblatt nur an {len(ruhe)} Stelle(n) oder in einer Linie: die Senkrechte "
+                         "ist ungenau; besser drei Stellen im Dreieck, über 1 m auseinander")
+    if np.mean((kamera_orte - schwer) @ normale) < 0:         # die Kameras stehen über dem Boden
+        normale = -normale
+    null = ruhe[0].mean(axis=0)
+    null = null - ((null - schwer) @ normale) * normale
+    x = ruhe[0][1] - ruhe[0][0]
+    x = x - (x @ normale) * normale
+    x /= np.linalg.norm(x)
+    Rw = np.array([x, np.cross(normale, x), normale])
+    return Rw, null, {"art": art, "stellen": len(ruhe),
+                      "eben_mm": round(float(np.abs((punkte - schwer) @ normale).max()) * 1000, 1)}
+
+
+def lage_rechnen(spuren: list[Spur]) -> Lage:
+    """Lage aller Kameras aus dem, was sie von den Blättern gesehen haben."""
+    if len(spuren) < 2:
+        raise KalibrierFehler("die Lage braucht mindestens zwei Kameras")
+    spuren = sorted(spuren, key=lambda s: s.name)
+    je_name = {s.name: s for s in spuren}
+    paare = {}
+    for a, b in itertools.combinations(spuren, 2):
+        p = _paar(a, b)
+        if p is not None:
+            paare[(a.name, b.name)] = p
+    bezug = spuren[0].name
+    lage = {bezug: (np.eye(3), np.zeros(3))}                  # Kamera = R · Bezug + t
+    benutzt = []
+    while len(lage) < len(spuren):
+        frei = [(p["bericht"]["brauchbar"], k) for k, p in paare.items() if (k[0] in lage) != (k[1] in lage)]
+        if not frei:
+            fehlen = ", ".join(sorted(set(je_name) - set(lage)))
+            raise KalibrierFehler(f"{fehlen}: mit keiner anderen Kamera genug gemeinsame Bilder des Blatts "
+                                  "(nötig 30). Das Blatt dort zeigen, wo beide Kameras es sehen")
+        _, (na, nb) = max(frei)
+        p = paare[(na, nb)]
+        if na in lage:
+            Ra, ta = lage[na]
+            lage[nb] = (p["R"] @ Ra, p["R"] @ ta + p["t"])
+        else:
+            Rb, tb = lage[nb]
+            lage[na] = (p["R"].T @ Rb, p["R"].T @ (tb - p["t"]))
+        benutzt.append((na, nb))
+    # Punkte aller benutzten Paare im Bezug: x_bezug = Raᵀ · (x_a − ta)
+    X, nummern, bilder = [], [], []
+    for na, nb in benutzt:
+        Ra, ta = lage[na]
+        X.append((paare[(na, nb)]["X"] - ta) @ Ra)
+        nummern.append(paare[(na, nb)]["nummern"])
+        bilder.append(paare[(na, nb)]["bilder_a"])
+    X, nummern, bilder = np.concatenate(X), np.concatenate(nummern), np.concatenate(bilder)
+    orte = np.array([-R.T @ t for R, t in lage.values()])
+    warnungen: list[str] = []
+    auf_boden = nummern == tafel.CODE_BODEN
+    Rw, null, boden = _boden(X[auf_boden], bilder[auf_boden], orte, warnungen)
+    welt = {name: (R @ Rw.T, R @ null + t) for name, (R, t) in lage.items()}
+    Xw = (X - null) @ Rw.T
+    getragen = Xw[nummern == tafel.CODE_LAGE].reshape(-1, 3)
+    for k, p in paare.items():
+        if p["bericht"]["fehler_px"]["median"] > 1.5:
+            warnungen.append(f"{k[0]}–{k[1]}: Fehler im Bild {p['bericht']['fehler_px']['median']} px "
+                             "(gut ist unter 1): Optik prüfen, Blatt langsamer tragen")
+    bericht = {
+        "bezug": bezug,
+        "kameras": {n: {"ort_m": [round(float(v), 3) for v in -R.T @ t],
+                        "blick": [round(float(v), 3) for v in R.T @ np.array([0, 0, 1.0])]}
+                    for n, (R, t) in welt.items()},
+        "abstand_m": {f"{a}–{b}": round(float(np.linalg.norm(welt[a][0].T @ welt[a][1] - welt[b][0].T @ welt[b][1])), 3)
+                      for a, b in itertools.combinations(sorted(welt), 2)},
+        "paare": [p["bericht"] | {"benutzt": k in benutzt} for k, p in paare.items()],
+        "boden": boden,
+        "raum_m": ({achse: [round(float(getragen[:, i].min()), 2), round(float(getragen[:, i].max()), 2)]
+                    for i, achse in enumerate("xyz")} if len(getragen) else None),
+        "warnungen": warnungen,
+    }
+    return Lage(welt, bericht)
+
+
+def pose2sim_toml(kameras: dict[str, tuple[Optik, np.ndarray, np.ndarray]]) -> str:
+    """Kalibrierdatei im Format von Pose2Sim (`calibration.py`, `toml_write`)."""
+    teile = []
+    for name, (o, R, t) in sorted(kameras.items()):
+        r = cv2.Rodrigues(np.asarray(R, np.float64))[0].flatten()
+        K, D = o.K, o.D
+        teile.append(
+            f"[{name}]\nname = \"{name}\"\nsize = [ {float(o.breite)}, {float(o.hoehe)}]\n"
+            f"matrix = [ [ {K[0, 0]}, 0.0, {K[0, 2]}], [ 0.0, {K[1, 1]}, {K[1, 2]}], [ 0.0, 0.0, 1.0]]\n"
+            f"distortions = [ {D[0]}, {D[1]}, {D[2]}, {D[3]}]\n"
+            f"rotation = [ {r[0]}, {r[1]}, {r[2]}]\n"
+            f"translation = [ {t[0]}, {t[1]}, {t[2]}]\nfisheye = false\n\n")
+    return "".join(teile) + "[metadata]\nadjusted = false\nerror = 0.0\n"
+
+
+# ---------------------------------------------------------------- aus einer Aufnahme
+
+def _aufnahme(ordner: Path) -> tuple[dict, Path]:
+    ordner = Path(ordner)
+    pfad = ordner / "aufnahme.json"
+    if not pfad.is_file():
+        raise KalibrierFehler(f"{pfad} fehlt")
+    return json.loads(pfad.read_text(encoding="utf-8")), ordner.parent
+
+
+def _schluessel(kamera: dict, groesse: tuple[int, int]) -> str:
+    return optik_schluessel(kamera["geraet"]["name"], str(kamera.get("einstellung", {}).get("kamera", "0")), *groesse)
+
+
+def optik_aus_aufnahme(ordner: Path, melden=print) -> dict[str, Optik]:
+    """Rechnet für jede Kamera der Aufnahme, die die Tafel gesehen hat, die Optik und merkt sie in der Ablage."""
+    bericht, ablage = _aufnahme(ordner)
+    ergebnis = {}
+    for kamera in bericht["kameras"]:
+        video = Path(ordner) / "roh" / f"{kamera['name']}.mp4"
+        try:
+            optik = optik_aus_video(video)
+        except KalibrierFehler as f:
+            melden(f"{kamera['name']} ({kamera['geraet']['name']}): {f}")
+            continue
+        schluessel = _schluessel(kamera, (optik.breite, optik.hoehe))
+        optik_merken(ablage, schluessel, optik, kamera.get("einstellung", {}).get("fokus_dioptrien"),
+                     bericht["aufnahme_id"])
+        ergebnis[kamera["name"]] = optik
+        melden(f"{kamera['name']} ({schluessel}): Brennweite {optik.f:.1f} px, Fehler {optik.fehler_px} px, "
+               f"{optik.bilder} Bilder, Bildfläche zu {optik.abdeckung:.0%} abgedeckt, "
+               f"Tafel in {optik.abstand_m[0]}–{optik.abstand_m[1]} m")
+        if optik.abdeckung < 0.7:
+            melden("   Hinweis: Die Tafel war nicht überall im Bild, vor allem die Ecken fehlen leicht.")
+        if optik.fehler_px > 1.0:
+            melden("   Hinweis: Fehler über 1 px (gut ist unter 0,5): langsamer bewegen, mehr Licht.")
+    return ergebnis
+
+
+def spur_aus_video(name: str, video: Path, zeiten_csv: Path, optik: Optik) -> Spur:
+    zeiten = protokoll.zeiten_lesen(Path(zeiten_csv).read_text(encoding="utf-8")).zeit_ns
+    codes = {nummer: gefunden for nummer, grau in _bilder(video) if (gefunden := codes_finden(grau))}
+    return Spur(name, np.array(zeiten, np.int64), codes, optik)
+
+
+def lage_aus_aufnahme(ordner: Path, melden=print) -> Lage:
+    """Rechnet die Lage und schreibt `calibration/Calib_multicam.toml` und `kalibrierung.json` in die Aufnahme."""
+    ordner = Path(ordner)
+    bericht, ablage = _aufnahme(ordner)
+    gemerkt = optik_laden(ablage)
+    auftraege, hinweise = [], []
+    for kamera in bericht["kameras"]:
+        video = ordner / "roh" / f"{kamera['name']}.mp4"
+        cap = cv2.VideoCapture(str(video))
+        ok, bild = cap.read()
+        cap.release()
+        if not ok:
+            raise KalibrierFehler(f"{video}: kein Bild")
+        schluessel = _schluessel(kamera, (bild.shape[1], bild.shape[0]))
+        if schluessel not in gemerkt:
+            raise KalibrierFehler(f"keine Optik für {schluessel}: erst „optik“ mit diesem Handy, "
+                                  "dieser Auflösung und Ausrichtung rechnen")
+        fokus = kamera.get("einstellung", {}).get("fokus_dioptrien")
+        damals = gemerkt[schluessel].get("fokus_dioptrien")
+        if fokus is not None and damals is not None and abs(fokus - damals) > 0.02 * max(abs(damals), 0.1):
+            hinweise.append(f"{kamera['name']}: Fokus {fokus:.3f}, die Optik wurde bei {damals:.3f} gemessen")
+        auftraege.append((kamera["name"], video, ordner / "roh" / f"{kamera['name']}_zeiten.csv",
+                          _optik_aus_eintrag(gemerkt[schluessel])))
+    with ThreadPoolExecutor(max_workers=len(auftraege)) as becken:
+        spuren = list(becken.map(lambda a: spur_aus_video(*a), auftraege))
+    for s in spuren:
+        melden(f"{s.name}: Blatt in {len(s.codes)} von {len(s.zeiten_ns)} Bildern erkannt")
+    lage = lage_rechnen(spuren)
+    lage.bericht["warnungen"] += hinweise
+    lage.bericht["aufnahme"] = bericht["aufnahme_id"]
+    ziel = ordner / "calibration"
+    ziel.mkdir(exist_ok=True)
+    optiken = {s.name: s.optik for s in spuren}
+    (ziel / "Calib_multicam.toml").write_text(
+        pose2sim_toml({n: (optiken[n], R, t) for n, (R, t) in lage.kameras.items()}), encoding="utf-8")
+    (ziel / "kalibrierung.json").write_text(json.dumps(lage.bericht, ensure_ascii=False, indent=2), encoding="utf-8")
+    return lage
+
+
+def _zeigen(b: dict, melden=print) -> None:
+    for name, k in b["kameras"].items():
+        melden(f"{name}: Ort {k['ort_m']} m, Blick {k['blick']}")
+    for name, wert in b["abstand_m"].items():
+        melden(f"Abstand {name}: {wert} m")
+    for p in b["paare"]:
+        melden(f"{p['a']}–{p['b']}: {p['brauchbar']} von {p['bilder']} Bildern, Fehler im Bild "
+               f"{p['fehler_px']['median']} px (90 % unter {p['fehler_px']['p90']}), Seite des Codes "
+               f"{p['seite_mm']['p16']}–{p['seite_mm']['p84']} mm (Soll {tafel.CODE_MM:g}), Diagonale "
+               f"{p['diagonale_mm']['median']} mm (Soll {p['diagonale_mm']['soll']})"
+               + (f", Bodenblatt {p['boden_seite_mm']['median']} mm" if p["boden_seite_mm"] else ""))
+    melden(f"Boden: {b['boden']}")
+    melden(f"Vom Blatt durchmessener Raum (m): {b['raum_m']}")
+    for w in b["warnungen"]:
+        melden(f"Warnung: {w}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if len(argv) != 2 or argv[0] not in ("optik", "lage"):
+        print("Aufruf: python -m leitstand.kern.kalibrieren optik|lage <Aufnahmeordner>", file=sys.stderr)
+        return 2
+    try:
+        if argv[0] == "optik":
+            if not optik_aus_aufnahme(Path(argv[1])):
+                return 1
+        else:
+            _zeigen(lage_aus_aufnahme(Path(argv[1])).bericht)
+    except KalibrierFehler as f:
+        print(f"Fehler: {f}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

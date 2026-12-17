@@ -1,0 +1,304 @@
+"""Kalibrieren an künstlichen Kameras: Die bekannte Optik und die bekannte Lage kommen wieder heraus.
+
+Geprüft wird die Rechnung. Ob echte Handys die Blätter auf die Entfernung scharf genug sehen,
+zeigt erst eine Aufnahme (android/README.md, Prüfliste).
+"""
+
+import json
+import tomllib
+
+import cv2
+import numpy as np
+import pytest
+
+from leitstand.kern import kalibrieren, protokoll, tafel
+from leitstand.kern.kalibrieren import Optik, Spur
+
+OBEN = np.array([0.0, 0.0, 1.0])
+
+
+class Kamera:
+    """Lochkamera mit Verzeichnung; Welt mit Z nach oben, Bild 1080 × 1920 (hochkant wie die Handys)."""
+
+    def __init__(self, ort, ziel, f=1350.0, groesse=(1080, 1920), D=(0.06, -0.12, 0.001, -0.0005)):
+        ort, ziel = np.array(ort, float), np.array(ziel, float)
+        z = (ziel - ort) / np.linalg.norm(ziel - ort)
+        x = np.cross(z, OBEN)
+        x /= np.linalg.norm(x)
+        self.R = np.array([x, np.cross(z, x), z])
+        self.t = -self.R @ ort
+        self.ort, self.groesse = ort, groesse
+        self.K = np.array([[f, 0, groesse[0] / 2 + 6], [0, f * 1.002, groesse[1] / 2 - 9], [0, 0, 1]])
+        self.D = np.array(D)
+
+    def optik(self) -> Optik:
+        return Optik(self.groesse[0], self.groesse[1], self.K.tolist(), self.D.tolist())
+
+    def sehen(self, punkte, rauschen=0.0, rng=None):
+        """Pixel der Punkte, oder None, wenn einer außerhalb des Bildes oder hinter der Kamera liegt."""
+        if ((punkte @ self.R.T + self.t)[:, 2] < 0.2).any():
+            return None
+        p = cv2.projectPoints(punkte.reshape(-1, 1, 3), cv2.Rodrigues(self.R)[0], self.t, self.K, self.D)[0].reshape(-1, 2)
+        if (p < 5).any() or (p[:, 0] > self.groesse[0] - 5).any() or (p[:, 1] > self.groesse[1] - 5).any():
+            return None
+        return p + (rng.normal(0, rauschen, p.shape) if rauschen else 0)
+
+
+def blatt_im_raum(mitte, zur_kamera, kippen=(0.0, 0.0, 0.0)):
+    """Die vier Ecken eines Codes (Reihenfolge wie OpenCV), Vorderseite in Richtung `zur_kamera`."""
+    n = np.array(zur_kamera, float) / np.linalg.norm(zur_kamera)
+    x = np.cross(-n, OBEN)
+    x /= np.linalg.norm(x)
+    achsen = np.array([x, np.cross(-n, x), -n]).T                    # Spalten: rechts, unten, ins Blatt
+    achsen = cv2.Rodrigues(np.array(kippen, float))[0] @ achsen
+    ecken = tafel.code_ecken_mm() / 1000 - [tafel.CODE_MM / 2000, tafel.CODE_MM / 2000, 0]
+    return np.array(mitte, float) + ecken @ achsen.T
+
+
+BODENSTELLEN = [((0.0, 0.0), 0.0), ((0.9, 0.2), 0.6), ((0.3, 1.1), -0.4)]
+
+
+def boden_ecken(stelle, dreh, hoehe=0.0):
+    """Blatt flach auf dem Boden, Vorderseite nach oben; an der ersten Stelle zeigt seine Oberkante nach +X."""
+    ecken = tafel.code_ecken_mm() / 1000 - [tafel.CODE_MM / 2000, tafel.CODE_MM / 2000, 0]
+    flach = ecken * [1, -1, 0]
+    c, s = np.cos(dreh), np.sin(dreh)
+    return flach @ np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]]) + [stelle[0], stelle[1], hoehe]
+
+
+def weg(t):
+    """Wo das getragene Blatt zur Zeit t (s) ist: quer durch den Raum, vom Boden bis über Kopf."""
+    mitte = [1.0 * np.sin(0.9 * t), 0.8 * np.sin(0.53 * t + 1), 1.1 + 0.8 * np.sin(0.37 * t)]
+    return blatt_im_raum(mitte, [0.2 - mitte[0], -3.0 - mitte[1], 0.2],
+                         kippen=(0.3 * np.sin(1.3 * t), 0.3 * np.cos(0.8 * t), 0.4 * np.sin(0.5 * t)))
+
+
+def spuren(kameras, versatz_s, dauer_s=24.0, rauschen=0.3, boden=True, seed=3):
+    rng = np.random.default_rng(seed)
+    ergebnis = []
+    for (name, kamera), versatz in zip(kameras.items(), versatz_s):
+        zeiten = np.arange(0, dauer_s, 1 / 30) + versatz
+        codes = {}
+        for bild, t in enumerate(zeiten):
+            je = {}
+            if (p := kamera.sehen(weg(t), rauschen, rng)) is not None:
+                je[tafel.CODE_LAGE] = p
+            if boden and t > 2:                                   # je 2 s an einer Stelle, dazwischen 0,3 s in der Hand
+                phase, rest = divmod(t - 2, 2.3)
+                stelle, dreh = BODENSTELLEN[int(phase) % 3]
+                ecken = boden_ecken(stelle, dreh) if rest < 2 else boden_ecken(stelle, dreh, hoehe=0.5 + rest)
+                if (p := kamera.sehen(ecken, rauschen, rng)) is not None:
+                    je[tafel.CODE_BODEN] = p
+            if je:
+                codes[bild] = je
+        ergebnis.append(Spur(name, (zeiten * 1e9).astype(np.int64) + 5_000_000_000, codes, kamera.optik()))
+    return ergebnis
+
+
+def drei_kameras():
+    return {"cam01": Kamera([-1.6, -3.0, 1.0], [0, 0, 1.0]),
+            "cam02": Kamera([1.9, -2.8, 1.2], [0, 0, 1.0]),
+            "cam03": Kamera([0.2, -3.6, 1.7], [0, 0, 0.9])}
+
+
+def test_optik_kommt_wieder_heraus():
+    rng = np.random.default_rng(5)
+    kamera = Kamera([0, 0, 0], [0, 1, 0])
+    ecken_tafel = tafel.optik_tafel().getChessboardCorners().astype(float)
+    sichten = []
+    while len(sichten) < 80:
+        # Tafel so, dass ihre Mitte auf einem zufälligen Bildpunkt liegt, 0,35–0,9 m entfernt, gekippt
+        strahl = np.linalg.inv(kamera.K) @ [rng.uniform(150, 930), rng.uniform(250, 1670), 1]
+        mitte_kamera = strahl * rng.uniform(0.35, 0.9)
+        dreh = cv2.Rodrigues(rng.uniform(-0.6, 0.6, 3))[0]
+        punkte_kamera = (ecken_tafel - ecken_tafel.mean(axis=0)) @ dreh.T + mitte_kamera
+        welt = (punkte_kamera - kamera.t) @ kamera.R                  # zurück in die Welt der Kamera
+        p = cv2.projectPoints(welt.reshape(-1, 1, 3), cv2.Rodrigues(kamera.R)[0], kamera.t, kamera.K, kamera.D)[0].reshape(-1, 2)
+        innen = (p[:, 0] > 5) & (p[:, 0] < 1075) & (p[:, 1] > 5) & (p[:, 1] < 1915)
+        if innen.sum() >= 8:
+            sichten.append((p[innen] + rng.normal(0, 0.15, (innen.sum(), 2)), np.flatnonzero(innen)))
+    optik = kalibrieren.optik_rechnen(sichten, (1080, 1920))
+    assert optik.bilder == 60 and optik.fehler_px < 0.35
+    assert abs(optik.matrix[0][0] / kamera.K[0, 0] - 1) < 0.005 and abs(optik.matrix[1][1] / kamera.K[1, 1] - 1) < 0.005
+    assert abs(optik.matrix[0][2] - kamera.K[0, 2]) < 6 and abs(optik.matrix[1][2] - kamera.K[1, 2]) < 6
+    assert abs(optik.verzeichnung[0] - kamera.D[0]) < 0.02
+    assert optik.abdeckung > 0.8 and 0.3 < optik.abstand_m[0] < optik.abstand_m[1] < 1.2
+
+
+def test_optik_braucht_genug_bilder():
+    with pytest.raises(kalibrieren.KalibrierFehler, match="nur in 0 Bildern"):
+        kalibrieren.optik_rechnen([(np.zeros((0, 2)), np.zeros(0, int))] * 20, (1080, 1920))
+
+
+def test_optik_wird_in_der_ablage_gemerkt(tmp_path):
+    optik = Kamera([0, 0, 0], [0, 1, 0]).optik()
+    schluessel = kalibrieren.optik_schluessel("Google Pixel 10", "0", 1080, 1920)
+    kalibrieren.optik_merken(tmp_path, schluessel, optik, 0.265, "2026-12-17_optik")
+    kalibrieren.optik_merken(tmp_path, "Xiaomi/0@1080x1920", optik, None, "x")
+    gemerkt = kalibrieren.optik_laden(tmp_path)
+    assert set(gemerkt) == {"Google Pixel 10/0@1080x1920", "Xiaomi/0@1080x1920"}
+    assert gemerkt[schluessel]["fokus_dioptrien"] == 0.265 and gemerkt[schluessel]["aufnahme"] == "2026-12-17_optik"
+    assert kalibrieren._optik_aus_eintrag(gemerkt[schluessel]) == optik
+
+
+def test_lage_dreier_kameras_mit_boden():
+    kameras = drei_kameras()
+    # die Kameras lösen nicht gleichzeitig aus: ohne Umrechnen auf dieselbe Zeit läge das Blatt
+    # bei 13 ms und rund 1 m/s über 1 cm daneben
+    lage = kalibrieren.lage_rechnen(spuren(kameras, versatz_s=(0.0, 0.013, 0.021)))
+    b = lage.bericht
+    assert b["boden"]["art"] == "ebene" and b["boden"]["stellen"] == 3 and b["boden"]["eben_mm"] < 8
+    assert b["warnungen"] == []
+    null = np.array([*BODENSTELLEN[0][0], 0.0])                       # Nullpunkt = erste Stelle des Bodenblatts
+    for name, kamera in kameras.items():
+        R, t = lage.kameras[name]
+        assert np.linalg.norm(-R.T @ t - (kamera.ort - null)) < 0.02, name
+        winkel = np.degrees(np.arccos(np.clip((np.trace(R @ kamera.R.T) - 1) / 2, -1, 1)))
+        assert winkel < 0.4, name
+        assert abs(b["kameras"][name]["ort_m"][2] - kamera.ort[2]) < 0.015        # Höhe über dem Boden
+    wahr = np.linalg.norm(kameras["cam01"].ort - kameras["cam02"].ort)
+    assert abs(b["abstand_m"]["cam01–cam02"] / wahr - 1) < 0.005
+    for p in b["paare"]:
+        assert p["fehler_px"]["median"] < 0.6
+        assert abs(p["diagonale_mm"]["median"] / p["diagonale_mm"]["soll"] - 1) < 0.01
+        assert abs(p["boden_seite_mm"]["median"] / tafel.CODE_MM - 1) < 0.02    # unabhängig vom Maßstab-Blatt
+    assert b["raum_m"]["z"][0] < 0.5 and b["raum_m"]["z"][1] > 1.7
+
+
+def test_umrechnen_auf_dieselbe_zeit_ist_noetig():
+    """Gegenprobe: Werden die Zeiten der zweiten Kamera verfälscht, wird das Ergebnis messbar schlechter."""
+    kameras = dict(list(drei_kameras().items())[:2])
+    gut = spuren(kameras, versatz_s=(0.0, 0.013))
+    falsch = spuren(kameras, versatz_s=(0.0, 0.013))
+    falsch[1].zeiten_ns = falsch[1].zeiten_ns - 13_000_000 - 16_000_000      # ein halbes Bild daneben
+    fehler = [kalibrieren.lage_rechnen(s).bericht["paare"][0]["fehler_px"]["median"] for s in (gut, falsch)]
+    assert fehler[0] < 0.6 and fehler[1] > 2 * fehler[0]
+
+
+def test_lage_ohne_bodenblatt_warnt():
+    kameras = dict(list(drei_kameras().items())[:2])
+    lage = kalibrieren.lage_rechnen(spuren(kameras, versatz_s=(0.0, 0.004), boden=False))
+    assert lage.bericht["boden"]["art"] == "ohne"
+    assert any("Bodenblatt" in w for w in lage.bericht["warnungen"])
+    wahr = np.linalg.norm(kameras["cam01"].ort - kameras["cam02"].ort)
+    assert abs(lage.bericht["abstand_m"]["cam01–cam02"] / wahr - 1) < 0.005
+
+
+def test_lage_meldet_kamera_ohne_gemeinsame_bilder():
+    kameras = drei_kameras()
+    s = spuren(kameras, versatz_s=(0.0, 0.0, 0.0), dauer_s=6.0, boden=False)
+    s[2].codes = {b: c for b, c in s[2].codes.items() if b < 10}
+    with pytest.raises(kalibrieren.KalibrierFehler, match="cam03"):
+        kalibrieren.lage_rechnen(s)
+    with pytest.raises(kalibrieren.KalibrierFehler, match="zwei Kameras"):
+        kalibrieren.lage_rechnen(s[:1])
+
+
+def test_datei_fuer_pose2sim():
+    kamera = Kamera([1, -3, 1.2], [0, 0, 1])
+    text = kalibrieren.pose2sim_toml({"cam01": (kamera.optik(), kamera.R, kamera.t)})
+    gelesen = tomllib.loads(text)
+    # dieselben Felder, die Pose2Sim schreibt (calibration.py, toml_write)
+    assert set(gelesen["cam01"]) == {"name", "size", "matrix", "distortions", "rotation", "translation", "fisheye"}
+    assert gelesen["cam01"]["size"] == [1080.0, 1920.0] and len(gelesen["cam01"]["distortions"]) == 4
+    assert np.allclose(cv2.Rodrigues(np.array(gelesen["cam01"]["rotation"]))[0], kamera.R)
+    assert np.allclose(gelesen["cam01"]["translation"], kamera.t) and gelesen["metadata"]["adjusted"] is False
+
+
+# ---------------------------------------------------------------- mit Videodateien, von Anfang bis Ende
+
+def _bild(kamera, blaetter):
+    """Zeichnet Blätter (Vorlage, vier Blattecken im Raum) in ein Kamerabild."""
+    bild = np.full((kamera.groesse[1], kamera.groesse[0]), 120, np.uint8)
+    for vorlage, ecken_welt in blaetter:
+        p = cv2.projectPoints(ecken_welt.reshape(-1, 1, 3), cv2.Rodrigues(kamera.R)[0], kamera.t, kamera.K, kamera.D)[0]
+        h, w = vorlage.shape
+        H = cv2.getPerspectiveTransform(np.float32([[0, 0], [w, 0], [w, h], [0, h]]), p.reshape(4, 2).astype(np.float32))
+        maske = cv2.warpPerspective(np.full_like(vorlage, 255), H, kamera.groesse)
+        gezeichnet = cv2.warpPerspective(vorlage, H, kamera.groesse, flags=cv2.INTER_AREA)
+        bild[maske > 127] = gezeichnet[maske > 127]
+    return cv2.cvtColor(cv2.GaussianBlur(bild, (0, 0), 0.7), cv2.COLOR_GRAY2BGR)
+
+
+def _blattecken(code_ecken, blatt):
+    """Aus den vier Ecken des Codes im Raum die vier Ecken des ganzen A4-Blatts."""
+    x = (code_ecken[1] - code_ecken[0]) / tafel.CODE_MM
+    y = (code_ecken[3] - code_ecken[0]) / tafel.CODE_MM
+    null = code_ecken[0] - blatt.links_mm * x - blatt.oben_mm * y
+    return np.array([null, null + 210 * x, null + 210 * x + 297 * y, null + 297 * y])
+
+
+def _aufnahme(ordner, kameras, bilder_je_kamera, zeiten, bildrate=30):
+    (ordner / "roh").mkdir(parents=True)
+    for name, kamera in kameras.items():
+        aus = cv2.VideoWriter(str(ordner / "roh" / f"{name}.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), bildrate, kamera.groesse)
+        for bild in bilder_je_kamera[name]:
+            aus.write(bild)
+        aus.release()
+        (ordner / "roh" / f"{name}_zeiten.csv").write_text(protokoll.zeiten_schreiben(zeiten[name]), encoding="utf-8")
+    (ordner / "aufnahme.json").write_text(json.dumps({
+        "aufnahme_id": ordner.name,
+        "kameras": [{"name": n, "geraet": {"name": f"Handy {n}"},
+                     "einstellung": {"kamera": "0", "fokus_dioptrien": 0.3}} for n in kameras]}), encoding="utf-8")
+
+
+def test_von_der_aufnahme_bis_zur_datei(tmp_path):
+    """Zwei Kameras, halbe Auflösung: Optik aus einem Video der Tafel, Lage aus einem Video der Blätter."""
+    kw = dict(f=700.0, groesse=(540, 960), D=(0.03, -0.05, 0.0, 0.0))
+    kameras = {"cam01": Kamera([-1.2, -1.9, 1.7], [0.3, 0.3, 0.5], **kw),
+               "cam02": Kamera([1.5, -1.7, 1.8], [0.3, 0.3, 0.5], **kw)}
+    rng = np.random.default_rng(11)
+
+    # 1. Optik: die Tafel in 24 Lagen vor jeder Kamera
+    optik_blatt = tafel.optik_blatt()
+    vorlage = optik_blatt.bild(4.0)
+    mm = np.array([[0, 0, 0], [210, 0, 0], [210, 297, 0], [0, 297, 0]]) / 1000 - [0.105, 0.148, 0]
+    bilder = {n: [] for n in kameras}
+    for name, kamera in kameras.items():
+        for _ in range(24):
+            strahl = np.linalg.inv(kamera.K) @ [rng.uniform(170, 370), rng.uniform(280, 680), 1]
+            ecken_kamera = mm @ cv2.Rodrigues(rng.uniform(-0.5, 0.5, 3))[0].T + strahl * rng.uniform(0.3, 0.45)
+            bilder[name].append(_bild(kamera, [(vorlage, (ecken_kamera - kamera.t) @ kamera.R)]))
+    optik_ordner = tmp_path / "ablage" / "2026-12-17_optik"
+    zeiten = {n: [int(i * 1e9 / 5) for i in range(24)] for n in kameras}
+    _aufnahme(optik_ordner, kameras, bilder, zeiten, bildrate=5)     # gerechnet wird mit 5 Bildern je Sekunde
+    assert kalibrieren.main(["optik", str(optik_ordner)]) == 0
+    gemerkt = kalibrieren.optik_laden(tmp_path / "ablage")
+    assert set(gemerkt) == {"Handy cam01/0@540x960", "Handy cam02/0@540x960"}
+    for name, eintrag in gemerkt.items():
+        assert abs(eintrag["matrix"][0][0] / 700 - 1) < 0.03 and eintrag["fehler_px"] < 0.8, (name, eintrag)
+        assert eintrag["fokus_dioptrien"] == 0.3 and eintrag["aufnahme"] == optik_ordner.name
+
+    # 2. Lage: ein Blatt wird getragen, das andere liegt an drei Stellen
+    lage_vorlage, boden_vorlage = tafel.code_blatt(tafel.CODE_LAGE), tafel.code_blatt(tafel.CODE_BODEN)
+    bilder, zeiten = {n: [] for n in kameras}, {}
+    for (name, kamera), versatz in zip(kameras.items(), (0.0, 0.012)):
+        zeiten[name] = [int((i / 30 + versatz) * 1e9) for i in range(120)]
+        for i in range(120):
+            t = i / 30 + versatz
+            mitte = [0.3 + 0.6 * np.sin(1.7 * t), 0.3 + 0.5 * np.sin(1.1 * t + 1), 0.9 + 0.5 * np.sin(0.9 * t)]
+            getragen = blatt_im_raum(mitte, [0.2 - mitte[0], -2.0 - mitte[1], 1.0], kippen=(0.2 * np.sin(2 * t), 0.2 * np.cos(t), 0))
+            stelle, dreh = BODENSTELLEN[i // 40]
+            bilder[name].append(_bild(kamera, [(boden_vorlage.bild(4.0), _blattecken(boden_ecken(stelle, dreh), boden_vorlage)),
+                                               (lage_vorlage.bild(4.0), _blattecken(getragen, lage_vorlage))]))
+    ordner = tmp_path / "ablage" / "2026-12-17_lage"
+    _aufnahme(ordner, kameras, bilder, zeiten)
+    assert kalibrieren.main(["lage", str(ordner)]) == 0
+    b = json.loads((ordner / "calibration" / "kalibrierung.json").read_text(encoding="utf-8"))
+    assert b["boden"]["stellen"] == 3 and b["aufnahme"] == ordner.name
+    wahr = np.linalg.norm(kameras["cam01"].ort - kameras["cam02"].ort)
+    assert abs(b["abstand_m"]["cam01–cam02"] / wahr - 1) < 0.03
+    for name, kamera in kameras.items():
+        assert np.linalg.norm(np.array(b["kameras"][name]["ort_m"]) - kamera.ort) < 0.08, b["kameras"]
+    datei = tomllib.loads((ordner / "calibration" / "Calib_multicam.toml").read_text(encoding="utf-8"))
+    assert set(datei) == {"cam01", "cam02", "metadata"} and datei["cam01"]["size"] == [540.0, 960.0]
+
+
+def test_lage_ohne_gemerkte_optik(tmp_path):
+    kamera = Kamera([0, -2, 1.5], [0, 0, 0.5], f=700.0, groesse=(540, 960))
+    ordner = tmp_path / "ablage" / "a"
+    _aufnahme(ordner, {"cam01": kamera, "cam02": kamera}, {n: [_bild(kamera, [])] * 3 for n in ("cam01", "cam02")},
+              {n: [0, 33_000_000, 66_000_000] for n in ("cam01", "cam02")})
+    assert kalibrieren.main(["lage", str(ordner)]) == 1
+    assert kalibrieren.main(["optik", str(ordner)]) == 1          # keine Tafel im Bild
+    assert kalibrieren.main(["unsinn"]) == 2

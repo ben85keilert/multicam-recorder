@@ -46,6 +46,7 @@ nicht kommerziell, brauchen NVIDIA; simulation-research `mocap/README.md`, „En
 | Uhr | Das Leitgerät misst den Versatz zum Agenten, der Agent rechnet nichts um | Claude, 14.12.2026, `protokoll/vertrag.md` (*Deutung*: Agent bleibt klein, Leitlogik einmal je Leitgerät) |
 | Updates der App | holt Releases selbst von GitHub (öffentliches Repo, ohne Token), installiert über den PackageInstaller; Releases legt Ben mit `android/veroeffentlichen.sh` an; eigener Schlüssel `~/.android/multicam-agent.jks` | Ben, 16.12.2026 (Wunsch), Weg A nach dem Veröffentlichen des Repos; `android/README.md`, „Aktualisieren“ |
 | Ablage | `roh/` unverändert, `videos/` auf ein gemeinsames Raster zugeschnitten (Pose2Sim) | Claude, 14.12.2026, `protokoll/vertrag.md` |
+| Lage der Kameras | Blatt durch den Raum tragen (kein Ausmessen und Anklicken), weil an wechselnden Orten und draußen aufgenommen wird; auf A4, darum ein großer Code statt Schachbrett (Simulation 17.12.2026 in `kern/tafel.py`: Schachbrett auf A4 bis etwa 2 m erkannt, ein Code bis 4–5 m; an keinem Handy geprüft) | Ben, 17.12.2026 („Weg 3 wäre gut, aber geht das mit einem A4 Blatt?“); Bauweise Claude |
 | Draußen, ohne Rechner | vorerst nicht; grundsätzlich draußen aufnehmen können. Erst der Laptop draußen (M6a), das Handy als Leitgerät (M6) bleibt zurückgestellt | Ben, 16.12.2026 („ersteinmal nicht, grundsätzlich möchte ich aber draußen aufnehmen können“) |
 
 ## Schritte
@@ -57,7 +58,7 @@ nicht kommerziell, brauchen NVIDIA; simulation-research `mocap/README.md`, „En
 | **M2 Android-Agent** | Kotlin-App: Camera2 mit fester Bildrate, Fokus und Belichtung gesperrt, Stabilisierung und Ton aus; Zeit je Bild; UDP-Uhr; HTTP; mDNS; Vordergrunddienst; Speicher nur in der App | **gebaut 14.12.2026, läuft am Pixel 10:** 30 s in 1920 × 1080 mit 30 Bilder/s, 850 Bilder ohne Lücke, Bildzahl im Video = Zeiten. Handy 2 (Xiaomi 21081111RG, Android 14) am 14.12.2026 abends: 901 Bilder ohne Lücke, 30,016 Bilder/s. Punkt 8 mit beiden Handys bestanden (22:16). Punkt 6 (gesperrt) und 9 (aufgeräumt) an beiden bestanden. Punkt 10: Bildrate hält im Dunkeln, aber Bild schwarz, Pixel nur ISO 537 (offen, `android/README.md`) |
 | **M3 iPhone** | zurückgestellt (Weg C) | — |
 | **M2b Agent fertig für Pose2Sim** (neu 16.12.2026) | Fokus fest auf einen vorgegebenen Wert (`fokus: "fest"`, bisher nur `"messen_dann_fest"`); wenig Licht (Prüfliste 10); Wahl der Kamera im Fenster | **Fokus fest und Boost im Dunkeln gebaut 16.12.2026**, nur auf der JVM und mit Attrappe geprüft; am Gerät offen: Prüfliste 10 und 11 (`android/README.md`). Wahl der Kamera offen. *Deutung:* Die Optik wird je Handy einmal kalibriert; ändert sich der Fokus von Sitzung zu Sitzung, ändert sich die Brennweite ein wenig mit, und die Kalibrierung passt nicht mehr. Darum vor M4a |
-| **M4a Kalibrieren** (neu 16.12.2026) | Im Leitstand ein Ablauf „Kalibrieren“: Optik je Handy einmal (ChArUco-Tafel vor der Kamera bewegen), Lage der Kameras bei jedem Aufbau; Ablage im Ordnerbau von Pose2Sim (`calibration/intrinsics`, `…/extrinsics`) | offen. Pose2Sim 0.10.50 kennt `board_type = 'charuco'` oder `'chess'` und `extrinsics_method = 'scene'`, `'chess_static'` oder `'charuco_static'` (`Config.toml` Zeilen 155 und 166 in `~/.venvs/mocap`). Fehlte bisher im Plan |
+| **M4a Kalibrieren** (neu 16.12.2026) | Optik je Handy einmal (ChArUco-Tafel auf A4 vor der Kamera bewegen), Lage der Kameras bei jedem Aufbau: ein A4-Blatt mit einem großen Code durch den Raum tragen, alle Kameras filmen gleichzeitig; ein zweites Blatt liegt an drei Stellen am Boden (Nullpunkt, Senkrechte). Ergebnis je Aufnahme: `calibration/Calib_multicam.toml` im Format von Pose2Sim und `kalibrierung.json` mit den Fehlern | **Rechnung gebaut 17.12.2026, nur an künstlichen Daten geprüft** (`src/leitstand/kern/tafel.py`, `kalibrieren.py`, `tests/test_tafel.py`, `tests/test_kalibrieren.py`); Vorlagen zum Drucken in `docs/tafeln/`. Aufruf von der Kommandozeile (README), **im Fenster noch nicht**. An echten Aufnahmen offen: Prüfliste 14 und 15 (`android/README.md`). Offen auch: Ausgleich über alle Kameras zugleich (bisher Paare verkettet); Optik aus der Lage-Aufnahme nachbessern, falls die Tafel nah vor der Kamera bei festem Fokus zu unscharf ist (*ungeprüft*). Pose2Sim 0.10.50 selbst kann für die Lage nur `'scene'` (Punkte anklicken), `'chess_static'` und `'charuco_static'` (`Config.toml` Zeile 166 in `~/.venvs/mocap`); die bewegte Tafel ist dort `NotImplementedError` (`calibration.py` Zeile 914) |
 | **M4b Auswertung im Leitstand** | Pose2Sim (und Sports2D für eine Kamera) aus dem Leitstand starten: Projektordner mit `Config.toml` (`frame_rate` fest, Abgleich aus, weil die Videos schon auf einem Raster liegen), Bericht je Aufnahme | offen. Pose2Sim 0.10.50 und OpenSim 4.6 liegen schon in `~/.venvs/mocap` (`ls site-packages`, 16.12.2026); der Leitstand ruft es dort als eigenen Prozess auf |
 | **M6 Handy als Leitgerät** | Rolle Leitgerät in der Kotlin-App (LocalOnlyHotspot, Leitlogik gegen dieselben Beispiele) | **zurückgestellt** (Ben, 16.12.2026: vorerst keine Aufnahmen ohne Rechner). Wieder aufnehmen, wenn draußen ohne Laptop gefilmt werden soll und Blackmagic Camera (M0) es nicht leistet. 2–4 Sitzungen (Machbarkeit, Abschnitt 8, *Augenmaß*) |
 | **M6a Draußen mit dem Laptop** (neu 16.12.2026) | Ohne Router: der Laptop öffnet selbst ein WLAN (`nmcli device wifi hotspot`, NetworkManager 1.56.1; die WLAN-Karte kann den Modus `AP` laut `iw list`), oder ein Handy öffnet einen Hotspot und Laptop wie zweites Handy treten bei. Prüfen: findet mDNS die Handys darin, bleibt das WLAN ohne Internet verbunden, wenn Mobilfunk an ist (Machbarkeit, Abschnitt 10), läuft der Akku des Laptops eine Sitzung lang | offen; *ungeprüft*, ob es ohne Änderung am Code geht. Eine Probe, kein Bau. Licht ist draußen kein Problem (Prüfliste 10), eher Gegenlicht und wechselnde Sonne bei gesperrter Belichtung |
@@ -70,8 +71,9 @@ mit dem Laptop als Leitgerät, das schon läuft. Erst an diesem Ergebnis zeigt s
 Erkennung (Ziel 3) und Figur (Ziel 4) wirklich fehlt.
 
 1. **M2b:** Prüfliste 10 abschließen, Fokus fest vorgeben (Vertrag + Beispiele + Agent).
-2. **M4a:** ChArUco-Tafel ausdrucken (auf festen Karton), Ablauf „Kalibrieren“ bauen; an Pixel
-   und Xiaomi die Optik kalibrieren (Ben am Gerät).
+2. **M4a:** die drei Vorlagen aus `docs/tafeln/` in 100 % drucken und auf festen Karton kleben;
+   an Pixel und Xiaomi die Optik kalibrieren, dann die Lage (Ben am Gerät, Prüfliste 14 und 15).
+   Die Rechnung ist gebaut (17.12.2026), der Ablauf im Fenster noch nicht.
 3. **Erste echte Aufnahme** nach der Merkliste (simulation-research `mocap/README.md`): vorn und
    45° seitlich, Hüfthöhe, Stativplätze markieren, Lage kalibrieren, eine Qigong-Bewegung.
 4. **M4b:** Pose2Sim aus dem Leitstand; `.trc` → `trc_nach_blender.py` (ohne Angleichen, weil
@@ -111,6 +113,12 @@ Kamera). Formate laut `ffmpeg -f v4l2 -list_formats all`: MJPEG und YUYV, höchs
 - Gegenprobe 14.12.2026 (einmalig, nicht im Repo): Python-`AgentKamera` gegen den
   Kotlin-Agenten auf der JVM — Info, Einstellen, Versatz (5 s auf 6 µs), Start, Zustand
   „wartet“, Stopp, Einsammeln mit Prüfsumme, Löschen.
+- Kalibrieren (17.12.2026): künstliche Kameras mit bekannter Optik und Lage. Die Optik kommt aus
+  60 Lagen der Tafel auf 0,5 % der Brennweite wieder heraus; drei Kameras in rund 3 m, Blatt
+  24 s getragen, Ecken mit 0,3 px Rauschen, Kameras um 13 und 21 ms versetzt auslösend: Orte auf
+  unter 2 cm, Richtung auf unter 0,4°, Höhe über dem Boden auf unter 1,5 cm. Dazu ein Durchlauf
+  mit gezeichneten Videos von der Aufnahme bis zur Datei für Pose2Sim. Erkennbarkeit der Blätter
+  nur simuliert: flach liegendes Bodenblatt bei Kamerahöhe 1 m bis 2 m sicher, bei 3 m unsicher.
 - Gedrehte Videos (Hochformat vom Handy): erzeugtes Video mit `-display_rotation 90` wird
   hochkant zugeschnitten (`tests/test_zuschnitt.py`).
 
