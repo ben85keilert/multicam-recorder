@@ -117,9 +117,10 @@ Kamera). Formate laut `ffmpeg -f v4l2 -list_formats all`: MJPEG und YUYV, höchs
 ## Offen
 
 - Zweite Webcam (USB) und Windows: Regelwerte unter MSMF *ungeprüft*.
-- Xiaomi: Fokus fest bei 5,5 dpt (Prüfliste 3), also rund 18 cm, obwohl Ben weiter weg stand.
-  Ob das Handy den Fokus in Dioptrien meldet (`LENS_INFO_FOCUS_DISTANCE_CALIBRATION`) oder in
-  eigenen Einheiten, ist *ungeprüft*; vor M4a ansehen, ob das Bild scharf ist.
+- Xiaomi: Fokus fest bei 5,5 (Prüfliste 3) ist **keine** Dioptrienzahl: Das Xiaomi meldet
+  `fokus_kalibrierung` `UNCALIBRATED` (17.12.2026, `aufnahme.json` von `2026-12-17_124611_dunkel`),
+  der Wert hat also keine physikalische Einheit (Android-Doku). Ob das Bild scharf ist, bleibt vor
+  M4a anzusehen. Das Pixel meldet `APPROXIMATE` (Dioptrien).
 - Ton: Die Agenten nehmen keinen Ton auf (Vertrag, „Einstellen“). Für Erklärvideos (M7) muss er
   anders dazukommen.
 - adb zum Pixel: per Kabel brach die USB-Anmeldung ab (Kernel: „Cannot enable. Maybe the USB
