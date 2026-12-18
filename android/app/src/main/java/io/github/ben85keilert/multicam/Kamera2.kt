@@ -42,19 +42,28 @@ import kotlin.math.roundToInt
  *
  * Ablauf: [einstellen] öffnet die Kamera, bereitet einen MediaRecorder auf eine Arbeitsdatei vor
  * und baut eine Sitzung aus Rekorder-Fläche und kleinem YUV-Leser (Vorschau). Die Vorschau-Anfrage
- * zielt nur auf den Leser. Zur Startzeit startet der Rekorder, und die Aufnahme-Anfrage zielt nur
- * auf ihn. Nach dem Stopp wird die Arbeitsdatei umbenannt und alles für die nächste Aufnahme neu
- * vorbereitet. **Stand 14.12.2026: übersetzt, auf keinem Handy gelaufen** (android/README.md).
+ * zielt nur auf den Leser. Zur Startzeit startet der Rekorder, und die Aufnahme-Anfrage zielt auf
+ * ihn; mit `vorschau_aufnahme_jedes` = N geht jedes N-te Bild zusätzlich an den Leser. Nach dem
+ * Stopp wird die Arbeitsdatei umbenannt und alles für die nächste Aufnahme neu vorbereitet.
+ * [ruhen] schließt Kamera, Rekorder und Leser; der Faden bleibt.
+ *
+ * Was an welchem Handy geprüft ist, steht in android/README.md (Prüfliste). **Protokoll 2
+ * (18.12.2026): Zoom, Obergrenze der Belichtung, Vorschau während der Aufnahme, Größe der
+ * Vorschau und die Ruhe sind übersetzt, aber an keinem Handy gelaufen.**
  */
 class Kamera2(private val context: Context) : Kamera {
 
     private val manager = context.getSystemService(CameraManager::class.java)
     private val faden = HandlerThread("kamera").apply { start() }
     private val handler = Handler(faden.looper)
+    // Das JPEG der Vorschau entsteht auf einem eigenen Faden: Der Kamera-Faden trägt die Rückrufe
+    // je Bild und soll während der Aufnahme nicht auf das Komprimieren warten.
+    private val vorschauFaden = HandlerThread("vorschau").apply { start() }
+    private val vorschauHandler = Handler(vorschauFaden.looper)
 
     private var geraet: CameraDevice? = null
     private var sitzung: CameraCaptureSession? = null
-    private var leser: ImageReader? = null
+    @Volatile private var leser: ImageReader? = null
     private var rekorder: MediaRecorder? = null
     private var rekorderFlaeche: Surface? = null
     private var einstellung: Protokoll.Einstellung? = null
@@ -64,6 +73,11 @@ class Kamera2(private val context: Context) : Kamera {
     @Volatile private var zeitquelleRealtime = true
     @Volatile private var letzteVorschau: ByteArray? = null
     @Volatile private var letzteVorschauMs = 0L
+    @Volatile private var vorschauBeschaeftigt = false
+    /** Zählt bei jedem Einstellen und jeder Ruhe hoch: Ein JPEG von davor wird nicht mehr gezeigt. */
+    @Volatile private var vorschauStand = 0
+    /** Wie `vorschau_aufnahme_jedes` gilt: 0 ohne Leser, höchstens die Bildrate. */
+    @Volatile private var vorschauJedes = 0
     @Volatile private var letztesErgebnis: TotalCaptureResult? = null
     @Volatile private var fehlerText: String? = null
     @Volatile private var aufnahmeGeplant = false
@@ -136,6 +150,10 @@ class Kamera2(private val context: Context) : Kamera {
                 else -> "UNCALIBRATED"
             },
             fokusNaechster = (c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f).toDouble(),
+            // CONTROL_ZOOM_RATIO gibt es ab Android 11 (API 30); davor geht nur Zoom 1
+            zoomBereich = if (Build.VERSION.SDK_INT >= 30) {
+                c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.let { Pair(it.lower.toDouble(), it.upper.toDouble()) }
+            } else null,
         )
     }
 
@@ -236,14 +254,19 @@ class Kamera2(private val context: Context) : Kamera {
         return (sensor + geraetGrad + 360) % 360
     }
 
-    /** Kleinste YUV-Größe ab 320 Pixel Breite mit dem Seitenverhältnis des Videos. */
-    private fun vorschauGroesse(c: CameraCharacteristics, verhaeltnis: Double): Size {
+    /**
+     * Kleinste YUV-Größe ab `breite` Pixel mit dem Seitenverhältnis des Videos (`vorschau_breite`,
+     * vor dem Drehen). Gibt es keine so breite, die größte mit dem Seitenverhältnis.
+     */
+    private fun vorschauGroesse(c: CameraCharacteristics, verhaeltnis: Double, breite: Int): Size {
         val alle = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             ?.getOutputSizes(ImageFormat.YUV_420_888)?.sortedBy { it.width * it.height } ?: emptyList()
-        return alle.firstOrNull { it.width >= 320 && Math.abs(it.width.toDouble() / it.height - verhaeltnis) < 0.05 }
-            ?: alle.firstOrNull { it.width >= 320 } ?: Size(640, 480)
+        val passend = alle.filter { Math.abs(it.width.toDouble() / it.height - verhaeltnis) < 0.05 }
+        return passend.firstOrNull { it.width >= breite } ?: passend.lastOrNull()
+            ?: alle.firstOrNull { it.width >= breite } ?: alle.lastOrNull() ?: Size(640, 480)
     }
 
+    /** Läuft auf dem Kamera-Faden, wie das Lesen der Vorschaubilder: Kein Bild wird gelesen, während der Leser schließt. */
     private fun schliessenIntern() {
         try { sitzung?.close() } catch (_: Exception) {}
         sitzung = null
@@ -277,31 +300,61 @@ class Kamera2(private val context: Context) : Kamera {
         }
         fehlerText = null
         handler.post { schliessenIntern() }
+        vorschauStand++
+        letzteVorschau = null
+        vorschauJedes = 0
+        return try {
+            einstellenOffen(e, c, info, fokusVorgabe)
+        } catch (f: Exception) {
+            // Nichts halb offen lassen: Der Agent hält die Kamera sonst für eingestellt oder für ruhend,
+            // während sie Strom zieht
+            einstellung = null
+            handler.post { schliessenIntern() }
+            throw f
+        }
+    }
+
+    private fun einstellenOffen(e: Protokoll.Einstellung, c: CameraCharacteristics, info: Protokoll.KameraInfo,
+                                fokusVorgabe: Float?): JSONObject {
         zeitquelleRealtime = istRealtime(c)
         drehung = drehungRechnen(c)
         val kamera = oeffnen(e.kamera)
         geraet = kamera
         einstellung = e
 
-        val vorschauGroesse = vorschauGroesse(c, e.breite.toDouble() / e.hoehe)
-        val vorschau = ImageReader.newInstance(vorschauGroesse.width, vorschauGroesse.height,
-            ImageFormat.YUV_420_888, 2)
-        vorschau.setOnImageAvailableListener({ r -> vorschauNehmen(r) }, handler)
-        leser = vorschau
         rekorder = rekorderVorbereiten(e)
         rekorderFlaeche = rekorder!!.surface
-        sitzung = try {
-            sitzungBauen(kamera, listOf(rekorderFlaeche!!, vorschau.surface))
-        } catch (f: Protokoll.Fehler) {
-            // ohne Vorschau nochmal (Machbarkeit, Risiken: Vorschau und Aufnahme zugleich)
-            leser = null
-            vorschau.close()
-            sitzungBauen(kamera, listOf(rekorderFlaeche!!))
+        // Erst mit der gewünschten Breite der Vorschau, dann mit der kleinen, zuletzt ohne Vorschau
+        // (Machbarkeit, Risiken: Vorschau und Aufnahme zugleich)
+        var gebaut: CameraCaptureSession? = null
+        for (breite in listOf(e.vorschauBreite, 640).distinct()) {
+            val groesse = vorschauGroesse(c, e.breite.toDouble() / e.hoehe, breite)
+            // 4 Bilder Vorrat: Der Leser darf die Kamera nie aufhalten, auch wenn ein Bild gerade kopiert wird
+            val vorschau = ImageReader.newInstance(groesse.width, groesse.height, ImageFormat.YUV_420_888, 4)
+            vorschau.setOnImageAvailableListener({ r -> vorschauNehmen(r) }, handler)
+            try {
+                gebaut = sitzungBauen(kamera, listOf(rekorderFlaeche!!, vorschau.surface))
+                leser = vorschau
+                break
+            } catch (f: Protokoll.Fehler) {
+                handler.post { vorschau.close() }
+            }
+        }
+        sitzung = gebaut ?: sitzungBauen(kamera, listOf(rekorderFlaeche!!))
+        vorschauJedes = if (leser != null) minOf(e.vorschauAufnahmeJedes, e.bildrate) else 0
+
+        // Zoom: unter 1 schaltet ein Handy mit mehreren Rückkameras auf das Weitwinkel
+        // (CaptureRequest.CONTROL_ZOOM_RATIO, Android-Doku). Er steht in jeder Anfrage, auch beim
+        // Messen, damit Belichtung und Fokus an dem Bild gemessen werden, das aufgenommen wird.
+        val zoomGilt: Double = info.zoomBereich?.let { e.zoom.coerceIn(it.first, it.second) } ?: 1.0
+        val zoomSetzen: (CaptureRequest.Builder) -> Unit = { b ->
+            if (Build.VERSION.SDK_INT >= 30 && zoomGilt != 1.0) b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomGilt.toFloat())
         }
 
         // 1. Automatik messen lassen
         val auto = kamera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
         grundregeln(auto, c, e.bildrate)
+        zoomSetzen(auto)
         auto.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
         if (fokusVorgabe != null) {
             // gleich auf den vorgegebenen Fokus, damit die Belichtung am richtigen Bild misst
@@ -328,6 +381,7 @@ class Kamera2(private val context: Context) : Kamera {
             .put("stabilisierung", if (info.stabilisierungAbschaltbar) "aus" else "nicht abschaltbar")
             .put("ton", "aus").put("zeitquelle", info.zeitquelle).put("drehung", drehung)
             .put("vorschau", leser != null)
+            .put("zoom", zoomGilt).put("vorschau_aufnahme_jedes", vorschauJedes).put("ruhe_nach_s", e.ruheNachS)
         val bilddauer = 1_000_000_000L / e.bildrate
         val belichtung = gemessen?.get(CaptureResult.SENSOR_EXPOSURE_TIME)
         val iso = gemessen?.get(CaptureResult.SENSOR_SENSITIVITY)
@@ -342,12 +396,17 @@ class Kamera2(private val context: Context) : Kamera {
             .put("automatik", ergebnisJson(gemessen))
             .put("fokus_kalibrierung", info.fokusKalibrierung)
             .put("fokus_naechster", info.fokusNaechster)
+        leser?.let { diagnose.put("vorschau_groesse", JSONArray(listOf(it.width, it.height))) }
         var belichtungNs = 0L
         var isoWert = 0
         val belichtungSperren: (CaptureRequest.Builder) -> Unit
         if (manuell && belichtung != null && iso != null) {
-            // Belichtung nie länger als ein Bild, sonst sinkt die Bildrate (VFR); ISO gleicht aus
-            belichtungNs = minOf(belichtung, bilddauer * 9 / 10)
+            // Belichtung nie länger als ein Bild, sonst sinkt die Bildrate (VFR); ISO gleicht aus.
+            // `belichtung_max_ns` zieht die Grenze tiefer (bewegte Tafel beim Kalibrieren), nie höher.
+            val grenze = minOf(e.belichtungMaxNs ?: Long.MAX_VALUE, bilddauer * 9 / 10)
+            val kuerzeste = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.lower ?: 1L
+            belichtungNs = maxOf(minOf(belichtung, grenze), kuerzeste, 1L)
+            if (e.belichtungMaxNs != null) ist.put("belichtung_max_ns", maxOf(grenze, kuerzeste))
             val bereich = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
             isoWert = (iso.toLong() * belichtung / belichtungNs).toInt()
                 .let { if (bereich != null) it.coerceIn(bereich.lower, bereich.upper) else it }
@@ -375,10 +434,12 @@ class Kamera2(private val context: Context) : Kamera {
                 b.set(CaptureRequest.CONTROL_AE_LOCK, true)
             }
             ist.put("belichtung", "gesperrt (AE_LOCK)")
+            if (e.belichtungMaxNs != null) diagnose.put("belichtung_max_ns", "nicht anwendbar (ohne MANUAL_SENSOR)")
         } else {
             // ohne Vorschau gab es nichts zu messen: Automatik, aber mit festem Bildratenbereich
             belichtungSperren = { b -> b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON) }
             ist.put("belichtung", "automatisch (ohne Vorschau nicht gemessen)")
+            if (e.belichtungMaxNs != null) diagnose.put("belichtung_max_ns", "nicht anwendbar (nicht gemessen)")
         }
         val fokusSperren: (CaptureRequest.Builder) -> Unit
         if (info.fokusFestMoeglich && fokus != null) {
@@ -395,6 +456,7 @@ class Kamera2(private val context: Context) : Kamera {
         }
         regler = { b ->
             grundregeln(b, c, e.bildrate)
+            zoomSetzen(b)
             belichtungSperren(b)
             fokusSperren(b)
             b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
@@ -422,6 +484,13 @@ class Kamera2(private val context: Context) : Kamera {
         .put("ae_zustand", r.get(CaptureResult.CONTROL_AE_STATE) ?: JSONObject.NULL)
         .put("fokus", r.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: JSONObject.NULL)
         .put("af_modus", r.get(CaptureResult.CONTROL_AF_MODE) ?: JSONObject.NULL)
+        .also { j ->
+            // Welche der Rückkameras gerade das Bild liefert (nur logische Mehrfachkameras nennen sie)
+            if (Build.VERSION.SDK_INT >= 29) {
+                r.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)?.let { j.put("aktive_kamera", it) }
+            }
+            if (Build.VERSION.SDK_INT >= 30) r.get(CaptureResult.CONTROL_ZOOM_RATIO)?.let { j.put("zoom", it.toDouble()) }
+        }
 
     private fun vorschauStarten() {
         val kamera = geraet ?: return
@@ -454,18 +523,34 @@ class Kamera2(private val context: Context) : Kamera {
         zielVideo = video
         zielZeiten = zeiten
         synchronized(this.zeiten) { this.zeiten.clear() }
-        val b = kamera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
-        regler(b)
-        b.addTarget(rekorderFlaeche!!)
-        b.setTag("aufnahme")
-        val anfrage = b.build()
+        // Alle Anfragen der Aufnahme tragen dasselbe Zeichen: Die Zeit je Bild wird für jedes Bild gemerkt.
+        fun anfrage(mitVorschau: Boolean): CaptureRequest {
+            val b = kamera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
+            regler(b)
+            b.addTarget(rekorderFlaeche!!)
+            if (mitVorschau) leser?.let { b.addTarget(it.surface) }
+            b.setTag("aufnahme")
+            return b.build()
+        }
+        // Vorschau während der Aufnahme: Von je N Bildern geht eines zusätzlich an den Leser
+        // (CameraCaptureSession.setRepeatingBurst, Android-Doku). N = 1: jedes. N = 0: keines.
+        val n = if (leser != null) vorschauJedes else 0
+        val anfragen: List<CaptureRequest> = when {
+            n <= 0 -> listOf(anfrage(false))
+            n == 1 -> listOf(anfrage(true))
+            else -> {
+                val ohne = anfrage(false)
+                listOf(anfrage(true)) + List(n - 1) { ohne }
+            }
+        }
         aufnahmeGeplant = true
         val verzugMs = (startNs - uhrNs()) / 1_000_000
         handler.postDelayed({
             if (!aufnahmeGeplant) return@postDelayed
             try {
                 r.start()
-                aufnahmeSequenz = s.setRepeatingRequest(anfrage, zeitenNehmen, handler)
+                aufnahmeSequenz = if (anfragen.size == 1) s.setRepeatingRequest(anfragen[0], zeitenNehmen, handler)
+                    else s.setRepeatingBurst(anfragen, zeitenNehmen, handler)
                 aufnahmeAktiv = true
             } catch (f: Exception) {
                 fehlerText = "Start: $f"
@@ -530,22 +615,46 @@ class Kamera2(private val context: Context) : Kamera {
 
     // ------------------------------------------------------------------ Vorschau
 
+    /**
+     * Auf dem Kamera-Faden: Bild sofort holen und freigeben, damit der Leser die Kamera nie aufhält;
+     * nur die Kopie geht an den Vorschau-Faden, der das JPEG macht. Ist der noch beschäftigt oder das
+     * letzte Bild zu jung, wird das Bild verworfen.
+     */
     private fun vorschauNehmen(r: ImageReader) {
-        val bild = r.acquireLatestImage() ?: return
-        bild.use {
+        val bild = try { r.acquireLatestImage() } catch (_: IllegalStateException) { null } ?: return
+        val kopie: Triple<ByteArray, Int, Int> = bild.use {
             val jetzt = SystemClock.elapsedRealtime()
-            if (jetzt - letzteVorschauMs < 400) return  // etwa 2 Bilder je Sekunde reichen zum Ausrichten
+            // Zum Ausrichten reichen etwa 2 Bilder je Sekunde. Während der Aufnahme bestimmt
+            // `vorschau_aufnahme_jedes` den Takt; mehr als 10 JPEG je Sekunde entstehen nie.
+            val abstand = if (aufnahmeAktiv) 100 else 400
+            if (vorschauBeschaeftigt || jetzt - letzteVorschauMs < abstand) return
             letzteVorschauMs = jetzt
-            val roh = ByteArrayOutputStream()
-            YuvImage(nv21(it), ImageFormat.NV21, it.width, it.height, null)
-                .compressToJpeg(Rect(0, 0, it.width, it.height), 70, roh)
-            letzteVorschau = if (drehung == 0) roh.toByteArray() else {
-                val bmp = BitmapFactory.decodeByteArray(roh.toByteArray(), 0, roh.size())
-                val gedreht = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height,
-                    Matrix().apply { postRotate(drehung.toFloat()) }, true)
-                ByteArrayOutputStream().also { gedreht.compress(Bitmap.CompressFormat.JPEG, 70, it) }.toByteArray()
+            Triple(nv21(it), it.width, it.height)
+        }
+        val grad = drehung
+        val stand = vorschauStand
+        vorschauBeschaeftigt = true
+        vorschauHandler.post {
+            try {
+                val jpeg = jpeg(kopie.first, kopie.second, kopie.third, grad)
+                if (stand == vorschauStand) letzteVorschau = jpeg
+            } catch (_: Exception) {
+                // ein misslungenes Vorschaubild ist kein Fehler der Aufnahme
+            } finally {
+                vorschauBeschaeftigt = false
             }
         }
+    }
+
+    private fun jpeg(nv21: ByteArray, breite: Int, hoehe: Int, grad: Int): ByteArray {
+        val roh = ByteArrayOutputStream()
+        YuvImage(nv21, ImageFormat.NV21, breite, hoehe, null).compressToJpeg(Rect(0, 0, breite, hoehe), 70, roh)
+        if (grad == 0) return roh.toByteArray()
+        val bmp = BitmapFactory.decodeByteArray(roh.toByteArray(), 0, roh.size())
+        val gedreht = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height,
+            Matrix().apply { postRotate(grad.toFloat()) }, true)
+        return ByteArrayOutputStream().also { gedreht.compress(Bitmap.CompressFormat.JPEG, 70, it) }.toByteArray()
+            .also { bmp.recycle(); gedreht.recycle() }
     }
 
     private fun nv21(bild: Image): ByteArray {
@@ -576,9 +685,27 @@ class Kamera2(private val context: Context) : Kamera {
 
     override fun vorschauJpeg(): ByteArray? = letzteVorschau
 
+    override fun vorschauInAufnahme(): Boolean = vorschauJedes > 0 && leser != null
+
+    /** Ruhe: Sitzung, Kamera, Rekorder und Leser zu; der Faden bleibt für das nächste Einstellen. */
+    override fun ruhen() {
+        if (aufnahmeGeplant) throw Protokoll.Fehler("Aufnahme läuft")
+        vorschauStand++
+        letzteVorschau = null
+        vorschauJedes = 0
+        einstellung = null
+        regler = {}
+        warten<Boolean>("Kamera schließen") { fertig, _ ->
+            schliessenIntern()
+            arbeitsdatei.delete()
+            fertig(true)
+        }
+    }
+
     fun schliessen() {
         aufnahmeGeplant = false
         handler.post { schliessenIntern() }
         faden.quitSafely()
+        vorschauFaden.quitSafely()
     }
 }

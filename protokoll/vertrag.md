@@ -1,10 +1,17 @@
-# Vertrag zwischen Leitgerät und Kamera-Agent (Protokoll 1)
+# Vertrag zwischen Leitgerät und Kamera-Agent (Protokoll 2)
 
 Gilt für den Leitstand (Python, `src/leitstand/kern/`), die Android-App (Kotlin, `android/`)
 und die Attrappe (`src/leitstand/kern/attrappe.py`). Alle drei prüfen gegen dieselben
 Beispiele in `beispiele/` — so wie `gang/kern/datenvertrag.md` in simulation-research Seite und
 Rechenkern gleich hält. **Wer hier etwas ändert, ändert die Beispiele mit und erhöht bei
 Unverträglichem die Nummer des Protokolls.**
+
+**Protokoll 2 (18.12.2026)** verschlüsselt die Verbindung und verlangt eine Kopplung
+(Abschnitt „Sicherheit“); die Wege beginnen mit `/v2/`. Neu sind außerdem `ruhe`, Vorschau
+während der Aufnahme, Zoom, Obergrenze der Belichtung und das Fortsetzen abgebrochener
+Übertragungen. **Protokoll 1** (App bis `dev-17`): dieselben Befehle unter `/v1/`, HTTP ohne
+Verschlüsselung und ohne Kopplung, ohne die neuen Felder und Befehle. Der Leitstand spricht
+beide und meldet ein Gerät mit Protokoll 1 als ungesichert; die App spricht nur ihr eigenes.
 
 ## Rollen
 
@@ -23,9 +30,41 @@ Agent zum Leitstand misst, sondern der Leitstand zum Agenten. Das Ergebnis ist d
 ## Finden
 
 - mDNS/DNS-SD, Dienst `_multicam._tcp.local.`, Port = HTTP-Port des Agenten.
-- TXT-Einträge: `v=1` (Protokoll), `name=<Anzeigename>`, `udp=<Port der Uhr>`.
+- TXT-Einträge: `v=2` (Protokoll), `name=<Anzeigename>`, `udp=<Port der Uhr>`,
+  `id=<Kennung des Geräts>` (dieselbe wie `geraet.kennung` in `info`; bleibt, wenn sich die
+  Adresse ändert).
 - Ersatz, wenn mDNS im Netz gesperrt ist: Der Agent zeigt `IP:Port` auf dem Bildschirm, das
   Leitgerät nimmt die Adresse von Hand.
+
+## Sicherheit (ab Protokoll 2)
+
+Ziel: Im selben WLAN kann niemand ohne den Kopplungscode aufnehmen, Dateien holen oder
+löschen, und niemand kann mitlesen, was übertragen wird.
+
+- **Verschlüsselung:** Der Agent bedient HTTPS (TLS 1.2 oder neuer) mit einem Zertifikat, das er
+  beim ersten Start selbst erzeugt (EC P-256, selbst unterschrieben). Der **Fingerabdruck** ist
+  SHA-256 über das Zertifikat in DER, 64 Hex-Zeichen klein. Das Leitgerät prüft keine
+  Zertifikatskette und keinen Namen, sondern genau diesen Fingerabdruck.
+- **Kopplungscode:** 16 Zeichen aus `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (ohne I, O, 0, 1), vom
+  Agenten beim ersten Start gewürfelt und auf seinem Bildschirm gezeigt, in Vierergruppen mit
+  Bindestrich. Vor dem Rechnen: Großbuchstaben, alles außer den 32 Zeichen entfernt.
+- **Schlüssel des Leitgeräts:** `hex(HMAC-SHA256(Schlüssel = Code, Nachricht =
+  "multicam-leitgeraet:" + Fingerabdruck))`. Er geht in jeder Anfrage im Kopf
+  `Authorization: Multicam <Schlüssel>` mit. Ohne oder mit falschem Schlüssel antwortet der Agent
+  nach einer halben Sekunde mit 401 und `{"ok": false, "fehler": "nicht gekoppelt"}`. Ohne
+  Schlüssel geht nur `GET /v2/info`.
+- **Beweis des Agenten:** `GET /v2/kopplung` liefert `{"ok": true, "beweis": hex(HMAC-SHA256(Code,
+  "multicam-agent:" + Fingerabdruck))}`. Das Leitgerät prüft ihn beim ersten Kontakt und merkt
+  sich dann Kennung, Fingerabdruck und Code. Später verlangt es denselben Fingerabdruck; ein
+  anderer ist ein Fehler („neu koppeln“), kein stiller Wechsel.
+- Weil der Schlüssel am Fingerabdruck hängt, nützt er einer Gegenstelle mit anderem Zertifikat
+  nichts. Rechenprobe: `kopplung.json`.
+- **Nicht geschützt:** die Uhr (UDP). Sie verrät nur die Zeit des Agenten; eine gefälschte
+  Antwort könnte den Versatz einer Aufnahme verderben, aber nichts holen oder löschen. Auch die
+  Erreichbarkeit ist nicht geschützt: Wer im WLAN ist, kann den Agenten mit offenen Verbindungen
+  bremsen.
+- Der Leitstand legt die Kopplungen in `~/.config/multicam-recorder/kopplungen.json` ab (nur für
+  den Benutzer lesbar), nie in der Ablage der Aufnahmen und nie im Repo.
 
 ## Uhr (UDP)
 
@@ -47,26 +86,29 @@ fast gleich lang, dann stimmt die Annahme „Mitte“).
 Gemessen wird vor dem Start und nach dem Stopp; aus beiden ergibt sich die Drift, die das
 Leitgerät linear herausrechnet.
 
-## Befehle (HTTP/1.1, JSON in UTF-8)
+## Befehle (HTTPS, JSON in UTF-8)
 
 Alle Antworten mit Status 200 tragen JSON (außer Vorschau und Datei). Fehler: Status 4xx/5xx
 und `{"ok": false, "fehler": "<Text>"}`.
 
 | Weg | Wozu | Beispiel |
 |---|---|---|
-| `GET /v1/info` | Gerät, Kameras, Fähigkeiten (je Kamera auch `fokus_kalibrierung`, `fokus_naechster`; der Leitstand verlangt sie nicht) | `info.json` |
-| `GET /v1/zustand` | Zustand, laufende Aufnahme, Bilder, Akku | `zustand.json` |
-| `POST /v1/einstellen` | Kamera wählen und festlegen | `einstellen.json` → `einstellen_antwort.json` |
-| `POST /v1/start` | Aufnahme zur Zeit `start_ns` (Uhr des Agenten) | `start.json` → `ok.json` |
-| `POST /v1/stop` | Aufnahme beenden | `stop.json` → `stop_antwort.json` |
-| `GET /v1/vorschau.jpg` | kleines Standbild (JPEG), nur außerhalb der Aufnahme | — |
-| `GET /v1/dateien` | Liste der Dateien mit Größe und SHA-256 | `dateien.json` |
-| `GET /v1/dateien/<name>` | Datei holen | — |
-| `DELETE /v1/dateien/<name>` | Datei löschen (erst nach geprüfter Prüfsumme) | `ok.json` |
+| `GET /v2/info` | Gerät, Kennung, Kameras, Fähigkeiten (je Kamera auch `fokus_kalibrierung`, `fokus_naechster`, `zoom_bereich`; der Leitstand verlangt sie nicht) | `info.json` |
+| `GET /v2/kopplung` | Beweis, dass der Agent den Code kennt | `kopplung_antwort.json` |
+| `GET /v2/zustand` | Zustand, laufende Aufnahme, Bilder, Akku, Wärme | `zustand.json` |
+| `POST /v2/einstellen` | Kamera wählen und festlegen; weckt aus der Ruhe | `einstellen.json`, `einstellen_alles.json` → `einstellen_antwort.json` |
+| `POST /v2/start` | Aufnahme zur Zeit `start_ns` (Uhr des Agenten) | `start.json` → `ok.json` |
+| `POST /v2/stop` | Aufnahme beenden | `stop.json` → `stop_antwort.json` |
+| `POST /v2/ruhe` | Kamera jetzt schließen (Körper `{}`) | `ok.json` |
+| `GET /v2/vorschau.jpg` | kleines Standbild (JPEG) | — |
+| `GET /v2/dateien` | Liste der Dateien mit Größe und SHA-256 | `dateien.json` |
+| `GET /v2/dateien/<name>` | Datei holen, auf Wunsch ab einer Stelle | — |
+| `DELETE /v2/dateien/<name>` | Datei löschen (erst nach geprüfter Prüfsumme) | `ok.json` |
 
-**Zustände:** `bereit` (Kamera offen, Vorschau läuft) · `eingestellt` (Kamera festgelegt,
-wartet auf Start) · `wartet` (Start angenommen, Zeitpunkt nicht erreicht) · `aufnahme` ·
-`fehler`. Nach `stop` wieder `eingestellt`.
+**Zustände:** `bereit` (Dienst läuft, noch nicht eingestellt, Kamera zu) · `eingestellt` (Kamera
+offen und festgelegt, wartet auf Start) · `wartet` (Start angenommen, Zeitpunkt nicht erreicht) ·
+`aufnahme` · `ruhe` (war eingestellt, Kamera zum Stromsparen geschlossen) · `fehler`. Nach `stop`
+wieder `eingestellt`.
 
 **Einstellen:** `fokus` und `belichtung` sind `"fest"` (mit `fokus_dioptrien` bzw.
 `belichtung_ns`/`iso`) oder `"messen_dann_fest"` (kurz automatisch, dann gesperrt).
@@ -82,6 +124,34 @@ Abschnitt 2, Tafel „Klatschen, Ton“). Die Antwort nennt, was tatsächlich gi
 mehr nennen: `boost` (Verstärkung nach dem Sensor, ISO-Einheiten/100, Android `CONTROL_POST_RAW_SENSITIVITY_BOOST`)
 und `diagnose` (Bereiche des Sensors, Werte der Automatik, Werte nach dem Sperren; Aufbau nicht
 festgelegt, nur zum Nachsehen). Der Leitstand legt beides unverändert in `aufnahme.json` ab.
+
+Freiwillige Felder in `einstellen` ab Protokoll 2 (`einstellen_alles.json`); fehlt eines, gilt
+die Vorgabe. Die Antwort nennt `zoom`, `vorschau_aufnahme_jedes` und `ruhe_nach_s`, wie sie gelten.
+Kann der Agent einen Wert nicht halten, begrenzt er ihn und nennt in der Antwort, was gilt; das
+ist kein Fehler. Zahlen dürfen ganz ankommen (`1` statt `1.0`).
+
+| Feld | Bedeutung | Vorgabe |
+|---|---|---|
+| `zoom` | Zahl aus `zoom_bereich` der Kamera in `info`. Unter 1 schaltet ein Handy mit mehreren Rückkameras auf das Weitwinkel (Android `CONTROL_ZOOM_RATIO`). Fehlt `zoom_bereich`, geht nur 1 | 1 |
+| `belichtung_max_ns` | Obergrenze der Belichtung bei `messen_dann_fest`; was fehlt, gleichen ISO und Boost aus, soweit der Sensor reicht. Für Kalibrieraufnahmen (bewegte Tafel) | 0,9 Bilddauer |
+| `vorschau_breite` | Mindestbreite des Vorschaubilds in Pixeln (vor dem Drehen); der Agent nimmt die kleinste Größe, die er ab dieser Breite hat. Lehnt die Kamera sie neben dem Video ab, versucht er 640, dann ohne Vorschau | 640 |
+| `vorschau_aufnahme_jedes` | Während der Aufnahme geht jedes N-te Bild zusätzlich in die Vorschau; 0 = keine Vorschau während der Aufnahme. Höchstens die Bildrate (mindestens ein Bild je Sekunde); ohne Vorschau gilt 0 | 0 |
+| `ruhe_nach_s` | Nach so vielen Sekunden ohne Befehl geht der Agent in die Ruhe; 0 = nie | 900 |
+
+**Vorschau:** Außerhalb der Aufnahme immer, wenn eingestellt. Während der Aufnahme nur, wenn
+`vorschau_aufnahme_jedes` > 0 gilt; sonst 409. In der Ruhe 409 mit `fehler` = `"ruhe"`.
+
+**Ruhe:** Die Kamera wird geschlossen, der Dienst bleibt erreichbar. Gezählt wird ab dem letzten
+Befehl (`einstellen`, `start`, `stop`, Datei holen oder löschen); `info`, `zustand`, `vorschau`
+und die Dateiliste zählen nicht, sonst hielte ein offener Leitstand die Kamera ewig wach. Nie
+während `wartet` oder `aufnahme`. `einstellen` weckt; `start` in der Ruhe antwortet mit Fehler
+„erst einstellen“. `zustand` nennt freiwillig `ruhe_in_s` (Sekunden bis dahin, sonst `null`),
+`akku_temperatur_c` und `waerme` (0 = keine Drosselung … 6, Android `PowerManager`-Stufen).
+
+**Datei holen ab einer Stelle:** Mit dem Kopf `Range: bytes=<n>-` antwortet der Agent mit 206,
+`Content-Range: bytes <n>-<letztes>/<Größe>` und dem Rest der Datei; ist `n` nicht kleiner als die
+Größe, mit 416. Andere Formen von `Range` beachtet er nicht (200, ganze Datei). Das Leitgerät
+setzt eine abgebrochene Übertragung so fort und prüft am Ende die Prüfsumme über die ganze Datei.
 
 **Start:** `start_ns` liegt mindestens 1 s in der Zukunft (Uhr des Agenten). Liegt er in der
 Vergangenheit, antwortet der Agent mit Fehler und nimmt nicht auf.

@@ -42,7 +42,7 @@ def test_misslungener_start_raeumt_auf(tmp_path, attrappe):
     try:
         eins = AgentKamera("127.0.0.1", attrappe.http_port)
         eins.einstellen(Einstellung(breite=160, hoehe=120, bildrate=30))
-        sitzung = Sitzung(tmp_path / "aufnahmen", [eins, AgentKamera("127.0.0.1", zweite.http_port)])
+        sitzung = Sitzung(tmp_path / "aufnahmen", [eins, AgentKamera("127.0.0.1", zweite.http_port, code=zweite.code)])
         with pytest.raises(AblaufFehler, match="Start"):
             sitzung.starten("probe_abbruch", vorlauf_s=1.0)
         assert _namen(attrappe) == set()

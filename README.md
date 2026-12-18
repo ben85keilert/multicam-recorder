@@ -35,6 +35,16 @@ git config core.hooksPath .githooks             # einmal nach dem Klonen: Hook g
 
 Android: [`android/README.md`](android/README.md).
 
+## Handys koppeln
+
+Die App zeigt einen Kopplungscode (16 Zeichen). Findet der Leitstand ein Handy zum ersten Mal,
+wartet es unter „Koppeln …“; dort den Code eingeben. Danach ist die Verbindung verschlüsselt,
+und der Leitstand erkennt das Handy an seinem Zertifikat wieder, auch unter neuer Adresse.
+Gemerkt wird das in `~/.config/multicam-recorder/kopplungen.json`, nur für den Benutzer lesbar
+und außerhalb des Repos. Meldet sich ein Handy mit anderem Zertifikat (App neu eingerichtet),
+fragt der Leitstand den Code neu ab. Einzelheiten: [`protokoll/vertrag.md`](protokoll/vertrag.md),
+„Sicherheit“. Stand 18.12.2026: an der Attrappe und auf der JVM geprüft, an keinem Handy.
+
 ## Was nie ins Repo kommt
 
 Videos, Zeiten je Bild, Bewegungsdaten (`.trc`, `.c3d`, `.mot`) und Schlüssel — weder von Ben

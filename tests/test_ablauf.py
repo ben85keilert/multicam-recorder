@@ -17,7 +17,7 @@ def test_aufnahme_von_anfang_bis_ablage(tmp_path, attrappe):
     webcam = WebcamKamera(TestbildQuelle(bildrate_ist=31.15, fehlende={120, 121}), "Testbild",
                           tmp_path / "arbeit", "webcam:test")
     kameras = [webcam, AgentKamera("127.0.0.1", attrappe.http_port),
-               AgentKamera("127.0.0.1", zweite.http_port)]
+               AgentKamera("127.0.0.1", zweite.http_port, code=zweite.code)]
     sitzung = Sitzung(tmp_path / "aufnahmen", kameras)
     try:
         e = sitzung.einstellen(Einstellung(breite=320, hoehe=240, bildrate=30))

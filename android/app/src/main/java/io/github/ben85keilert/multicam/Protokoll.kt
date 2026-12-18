@@ -6,11 +6,13 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Protokoll 1 zwischen Leitgerät und Kamera-Agent (protokoll/vertrag.md).
+ * Protokoll 2 zwischen Leitgerät und Kamera-Agent (protokoll/vertrag.md).
  * Ohne Android-Klassen außer org.json, damit die Tests auf der JVM laufen.
  */
 object Protokoll {
-    const val NUMMER = 1
+    const val NUMMER = 2
+    /** Vorsatz aller Wege; die App spricht nur ihr eigenes Protokoll. */
+    const val WEG = "/v2"
     const val DIENST = "_multicam._tcp."
     const val HTTP_PORT = 8765
     const val UDP_PORT = 8766
@@ -52,6 +54,35 @@ object Protokoll {
         return name
     }
 
+    // ------------------------------------------------------------------ Kopplung (Vertrag, „Sicherheit“)
+
+    const val CODE_ZEICHEN = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    const val CODE_LAENGE = 16
+
+    fun codeWuerfeln(zufall: java.security.SecureRandom = java.security.SecureRandom()): String =
+        String(CharArray(CODE_LAENGE) { CODE_ZEICHEN[zufall.nextInt(CODE_ZEICHEN.length)] })
+
+    /** Großbuchstaben, alles außer den 32 Zeichen entfernt: so geht der Code in die Rechnung. */
+    fun codeNormal(code: String): String =
+        code.uppercase(java.util.Locale.ROOT).filter { it in CODE_ZEICHEN }
+
+    /** In Vierergruppen mit Bindestrich, wie er auf dem Bildschirm steht. */
+    fun codeAnzeige(code: String): String = codeNormal(code).chunked(4).joinToString("-")
+
+    private fun hmacHex(code: String, nachricht: String): String {
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(codeNormal(code).toByteArray(Charsets.US_ASCII), "HmacSHA256"))
+        return mac.doFinal(nachricht.toByteArray(Charsets.US_ASCII)).joinToString("") { "%02x".format(it) }
+    }
+
+    /** Was das Leitgerät in `Authorization: Multicam <…>` mitschickt. */
+    fun schluesselLeitgeraet(code: String, fingerabdruck: String): String =
+        hmacHex(code, "multicam-leitgeraet:" + fingerabdruck.lowercase(java.util.Locale.ROOT))
+
+    /** Was der Agent auf `GET /v2/kopplung` antwortet. */
+    fun beweisAgent(code: String, fingerabdruck: String): String =
+        hmacHex(code, "multicam-agent:" + fingerabdruck.lowercase(java.util.Locale.ROOT))
+
     // ------------------------------------------------------------------ Befehle
 
     data class Einstellung(
@@ -64,6 +95,16 @@ object Protokoll {
         val belichtung: String,
         /** Nur bei fokus = "fest": Wert für LENS_FOCUS_DISTANCE, Einheit nach `fokus_kalibrierung`. */
         val fokusDioptrien: Double? = null,
+        /** CONTROL_ZOOM_RATIO; unter 1 = Weitwinkel, wenn `zoom_bereich` der Kamera es hergibt. */
+        val zoom: Double = 1.0,
+        /** Obergrenze der Belichtung beim Messen; null = 0,9 Bilddauer. */
+        val belichtungMaxNs: Long? = null,
+        /** Mindestbreite des Vorschaubilds (vor dem Drehen). */
+        val vorschauBreite: Int = 640,
+        /** Während der Aufnahme jedes N-te Bild auch in die Vorschau; 0 = keine. */
+        val vorschauAufnahmeJedes: Int = 0,
+        /** Sekunden ohne Befehl bis zur Ruhe; 0 = nie. */
+        val ruheNachS: Int = 900,
     )
 
     data class Start(val aufnahmeId: String, val startNs: Long)
@@ -104,8 +145,18 @@ object Protokoll {
             fokus = j.text("fokus"),
             belichtung = j.text("belichtung"),
             fokusDioptrien = if (j.optString("fokus") == "fest") j.zahl("fokus_dioptrien") else null,
+            zoom = if (j.has("zoom")) j.zahl("zoom") else 1.0,
+            belichtungMaxNs = if (j.has("belichtung_max_ns")) j.ganz("belichtung_max_ns") else null,
+            vorschauBreite = if (j.has("vorschau_breite")) j.ganz("vorschau_breite").toInt() else 640,
+            vorschauAufnahmeJedes = if (j.has("vorschau_aufnahme_jedes")) j.ganz("vorschau_aufnahme_jedes").toInt() else 0,
+            ruheNachS = if (j.has("ruhe_nach_s")) j.ganz("ruhe_nach_s").toInt() else 900,
         )
         if (e.fokusDioptrien != null && e.fokusDioptrien < 0) throw Fehler("fokus_dioptrien < 0")
+        if (e.zoom <= 0) throw Fehler("zoom=${e.zoom}")
+        if (e.belichtungMaxNs != null && e.belichtungMaxNs <= 0) throw Fehler("belichtung_max_ns=${e.belichtungMaxNs}")
+        if (e.vorschauBreite !in 160..3840) throw Fehler("vorschau_breite=${e.vorschauBreite}")
+        if (e.vorschauAufnahmeJedes < 0) throw Fehler("vorschau_aufnahme_jedes=${e.vorschauAufnahmeJedes}")
+        if (e.ruheNachS < 0) throw Fehler("ruhe_nach_s=${e.ruheNachS}")
         if (e.fokus !in FEST_ODER_MESSEN) throw Fehler("fokus=${e.fokus}")
         if (e.belichtung !in FEST_ODER_MESSEN) throw Fehler("belichtung=${e.belichtung}")
         if (e.breite <= 0 || e.hoehe <= 0 || e.bildrate <= 0) throw Fehler("Größe oder Bildrate ungültig")
@@ -137,9 +188,13 @@ object Protokoll {
         val fokusKalibrierung: String = "UNCALIBRATED",
         /** LENS_INFO_MINIMUM_FOCUS_DISTANCE, nächster Fokus in derselben Einheit; 0 = Fixfokus. */
         val fokusNaechster: Double = 0.0,
+        /** CONTROL_ZOOM_RATIO_RANGE (kleinster, größter); null, wenn das Gerät ihn nicht nennt. */
+        val zoomBereich: Pair<Double, Double>? = null,
     )
 
-    data class GeraetInfo(val name: String, val hersteller: String, val modell: String, val android: Int)
+    /** `kennung`: bleibt je Gerät gleich, auch wenn sich die Adresse ändert; `app`: Version der App. */
+    data class GeraetInfo(val name: String, val hersteller: String, val modell: String, val android: Int,
+                          val kennung: String, val app: String)
 
     fun info(geraet: GeraetInfo, kameras: List<KameraInfo>, udpPort: Int, zustand: String): JSONObject {
         val liste = JSONArray()
@@ -149,19 +204,21 @@ object Protokoll {
                 formate.put(JSONObject().put("breite", f.breite).put("hoehe", f.hoehe)
                     .put("bildraten", JSONArray(f.bildraten)))
             }
-            liste.put(JSONObject()
+            val eintrag = JSONObject()
                 .put("id", k.id).put("richtung", k.richtung).put("stufe", k.stufe)
                 .put("zeitquelle", k.zeitquelle)
                 .put("stabilisierung_abschaltbar", k.stabilisierungAbschaltbar)
                 .put("fokus_fest_moeglich", k.fokusFestMoeglich)
                 .put("fokus_kalibrierung", k.fokusKalibrierung)
                 .put("fokus_naechster", k.fokusNaechster)
-                .put("formate", formate))
+            k.zoomBereich?.let { eintrag.put("zoom_bereich", JSONArray(listOf(it.first, it.second))) }
+            liste.put(eintrag.put("formate", formate))
         }
         return JSONObject()
             .put("protokoll", NUMMER)
             .put("geraet", JSONObject().put("name", geraet.name).put("hersteller", geraet.hersteller)
-                .put("modell", geraet.modell).put("android", geraet.android))
+                .put("modell", geraet.modell).put("android", geraet.android)
+                .put("kennung", geraet.kennung).put("app", geraet.app))
             .put("uhr_udp_port", udpPort)
             .put("zustand", zustand)
             .put("kameras", liste)

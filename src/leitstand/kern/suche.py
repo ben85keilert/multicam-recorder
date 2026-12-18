@@ -18,6 +18,7 @@ class Fund:
     port: int
     udp_port: int | None
     protokoll: str | None
+    kennung: str | None = None      # TXT `id` ab Protokoll 2: bleibt, wenn sich die Adresse ändert
 
 
 class Suche:
@@ -43,7 +44,7 @@ class Suche:
         self._gefunden(Fund(name=txt.get("name") or name.split(".")[0],
                             host=info.parsed_addresses(IPVersion.V4Only)[0], port=info.port,
                             udp_port=int(udp) if udp and udp.isdigit() else None,
-                            protokoll=txt.get("v")))
+                            protokoll=txt.get("v"), kennung=txt.get("id") or None))
 
     def beenden(self) -> None:
         self._browser.cancel()
@@ -59,7 +60,8 @@ def _eigene_adresse() -> str:
             return "127.0.0.1"
 
 
-def ankuendigen(name: str, http_port: int, udp_port: int) -> Callable[[], None]:
+def ankuendigen(name: str, http_port: int, udp_port: int, kennung: str | None = None,
+                nummer: int = protokoll.PROTOKOLL) -> Callable[[], None]:
     """Kündigt einen Agenten an (für die Attrappe). Gibt eine Funktion zum Zurückziehen zurück."""
     zc = Zeroconf(ip_version=IPVersion.V4Only)
     dienst = ServiceInfo(
@@ -67,7 +69,8 @@ def ankuendigen(name: str, http_port: int, udp_port: int) -> Callable[[], None]:
         f"{name.replace('.', '_')}.{protokoll.DIENST}",
         addresses=[socket.inet_aton(_eigene_adresse())],
         port=http_port,
-        properties={"v": str(protokoll.PROTOKOLL), "name": name, "udp": str(udp_port)},
+        properties={"v": str(nummer), "name": name, "udp": str(udp_port),
+                    **({"id": kennung} if kennung else {})},
     )
     zc.register_service(dienst)
 

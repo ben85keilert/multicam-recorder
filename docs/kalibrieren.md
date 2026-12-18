@@ -69,6 +69,36 @@ zweiten, Stopp. Was die jeweils andere Kamera dabei sieht, ist gleichgültig.
 Die Rechnung nimmt fünf Bilder je Sekunde und braucht mindestens 10 Bilder mit erkanntem Blatt,
 besser 30.
 
+### Am Bildschirm mitsehen
+
+Wer mit dem Blatt vor der Kamera steht, sieht am Leitstand, wo es im Bild liegt (ab der App mit
+Protokoll 2 und bei Webcams; 18.12.2026 nur an der Attrappe geprüft, an keinem Handy):
+
+1. Im Fenster den Haken „Vorschau auch während der Aufnahme“ gesetzt lassen und bei
+   „Belichtung“ „kurz, höchstens 5 ms“ wählen, dann „Einstellen“.
+2. Auf das Vorschaubild der Kamera klicken: Es öffnet sich groß in einem eigenen Fenster. Das
+   Fenster so stellen, dass es von der Kamera aus zu sehen ist.
+3. Start. Das große Bild läuft während der Aufnahme weiter, etwa drei Bilder je Sekunde.
+
+Das Bild ist in 4 × 6 Felder geteilt. Gelbe Punkte sind die erkannten Ecken des Blatts; ein Feld
+wird grün, sobald dort Ecken lagen. Ziel: alle Felder grün, auch die in den Bildecken. Die Zeile
+darunter nennt den Anteil; die Rechnung der Optik warnt unter 70 %. „spiegeln“ zeigt das Bild
+wie einen Spiegel: Das Blatt wandert in die Richtung, in die man es bewegt. „Abdeckung von
+vorn“ beginnt die Zählung neu, etwa vor der nächsten Kamera.
+
+Die Anzeige ist eine Hilfe, keine Messung: Sie rechnet am kleinen Vorschaubild (960 Pixel
+breit) und erkennt das Blatt dort seltener als die Rechnung im Video. Was grün ist, zählt also
+ziemlich sicher; was fehlt, kann im Video trotzdem erkannt sein.
+
+Warum kurz belichten: Bewegt sich das Blatt, verwischt es um Geschwindigkeit mal
+Belichtungszeit. Probe mit gezeichneten Bildern (18.12.2026, Brennweite 1400 Pixel angenommen,
+Skript nicht im Repo): Das Optik-Blatt in 0,6–1 m wird bis 8 Pixel Verwischung in 81–100 % der
+Bilder gefunden, ab 15 Pixel in höchstens 17 %; das Lage-Blatt in 3 m bis 10 Pixel in 92–100 %,
+bei 14 Pixel in 8 %. *Eigene Rechnung:* Das Optik-Blatt in 0,8 m mit 0,3 m/s bewegt verwischt
+bei 20 ms Belichtung um rund 10 Pixel, bei 5 ms um knapp 3. Der Preis ist ein dunkleres oder
+stärker rauschendes Bild (höhere ISO); ob die Codes dann an den Handys noch sicher erkannt
+werden, ist *ungeprüft*.
+
 ## Boden-Blatt
 
 Das Boden-Blatt kommt am Anfang der Aufnahme `lage` dran.

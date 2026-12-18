@@ -6,11 +6,13 @@ Alle Zeiten, die hier hinein- und hinausgehen, sind in der Uhr des Leitstands (`
 from __future__ import annotations
 
 import abc
+import hmac
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import protokoll, uhr
-from .agent import Agent
+from .agent import Agent, NichtGekoppelt
+from .kopplung import KopplungFehler, KopplungNoetig, Kopplungen
 
 
 @dataclass
@@ -24,6 +26,11 @@ class Einstellung:
     # bei fokus = "fest": je Kamera (Kamera.fokus_schluessel) der Wert für fokus_dioptrien,
     # in der Einheit des Geräts (info: fokus_kalibrierung); siehe kern/fokus.py
     fokus_werte: dict[str, float] = field(default_factory=dict)
+    # ab Protokoll 2 (protokoll/vertrag.md, freiwillige Felder); Webcams und alte Apps lassen sie liegen
+    belichtung_max_ns: int | None = None    # Obergrenze der Belichtung; None = 0,9 Bilddauer
+    vorschau_breite: int = 640              # Mindestbreite des Vorschaubilds
+    vorschau_aufnahme_jedes: int = 0        # jedes N-te Bild auch in die Vorschau; 0 = keine
+    ruhe_nach_s: int = 900                  # Kamera schließt nach so langer Pause; 0 = nie
 
 
 @dataclass
@@ -74,6 +81,10 @@ class Kamera(abc.ABC):
     @abc.abstractmethod
     def vorschau_jpeg(self) -> bytes | None: ...
 
+    def vorschau_in_aufnahme(self) -> bool:
+        """Liefert die Kamera, so wie sie eingestellt ist, auch während der Aufnahme Vorschaubilder?"""
+        return False
+
     @abc.abstractmethod
     def einsammeln(self, aufnahme_id: str, ziel_video: Path, fortschritt=None) -> Ergebnis:
         """Legt das Video nach `ziel_video`. `fortschritt(geholt, gesamt)` in Bytes, solange geholt wird."""
@@ -90,6 +101,14 @@ class Kamera(abc.ABC):
 
     def schliessen(self) -> None:
         pass
+
+    def ruhe(self) -> None:
+        """Abgewählt: die Kamera jetzt schließen, das Gerät bleibt erreichbar."""
+        self.schliessen()
+
+    def wahlen(self) -> list[tuple[str, str, float]]:
+        """Kameras zur Auswahl: (Anzeige, Kamera, Zoom); leer, wenn es nichts zu wählen gibt."""
+        return []
 
 
 @dataclass
@@ -108,28 +127,87 @@ class AgentKamera(Kamera):
     art = "agent"
 
     def __init__(self, host: str, port: int = protokoll.HTTP_PORT, name: str | None = None,
-                 udp_port: int | None = None):
-        self.agent = Agent(host, port)
+                 udp_port: int | None = None, kopplungen: Kopplungen | None = None,
+                 code: str | None = None, nummer: int | None = None):
+        """`code`: Kopplungscode, wie die App ihn zeigt; nur beim ersten Mal oder zum neu Koppeln
+        nötig. Ohne Code und ohne gemerkte Kopplung: `KopplungNoetig`. `nummer`: Protokoll, wenn
+        schon bekannt (mDNS)."""
+        self.agent = Agent(host, port, nummer=nummer)
         self._info = self.agent.info()
         super().__init__(name or self._info["geraet"]["name"])
+        self.kennung: str | None = self._info["geraet"].get("kennung")
+        self.gesichert = self.agent.nummer >= 2
+        if self.gesichert:
+            self._koppeln(kopplungen or Kopplungen(), code)
+        self._schluessel = f"agent:{host}:{port}"   # bleibt, auch wenn sich die Adresse ändert
         self.udp_port = udp_port or self._info["uhr_udp_port"]
         self.vorher: uhr.Messung | None = None
         self.nachher: uhr.Messung | None = None
         self.kamera_id = self._info["kameras"][0]["id"] if self._info["kameras"] else "0"
+        self.zoom = 1.0
+
+    def _koppeln(self, kopplungen: Kopplungen, code: str | None) -> None:
+        abdruck = self.agent.fingerabdruck
+        gemerkt = kopplungen.holen(self.kennung)
+        if code is None:
+            if gemerkt is None:
+                raise KopplungNoetig(self.name, self.kennung)
+            if gemerkt["fingerabdruck"] != abdruck:
+                # Der gemerkte Code wird nicht benutzt: Nur wer den Code neu vom Bildschirm des
+                # Handys abliest, bestätigt, dass es wirklich dieses Gerät ist.
+                raise KopplungNoetig(
+                    self.name, self.kennung, "anderes Zertifikat als bei der Kopplung (App neu "
+                    "eingerichtet, oder ein fremdes Gerät gibt sich als dieses aus). Neu koppeln mit "
+                    "dem Code, den die App jetzt zeigt")
+            code = gemerkt["code"]
+        self.agent.erwartet = abdruck
+        self.agent.schluessel = protokoll.schluessel_leitgeraet(code, abdruck)
+        try:
+            beweis = self.agent.kopplung()
+        except NichtGekoppelt:
+            raise KopplungFehler(f"{self.name}: der Kopplungscode stimmt nicht") from None
+        if not hmac.compare_digest(beweis, protokoll.beweis_agent(code, abdruck)):
+            raise KopplungFehler(f"{self.name} kennt den Kopplungscode nicht: nicht das Gerät, "
+                                 "das ihn anzeigt")
+        kopplungen.merken(self.kennung, self.name, abdruck, protokoll.code_normal(code))
 
     def schluessel(self) -> str:
-        return f"agent:{self.agent.host}:{self.agent.port}"
+        return self._schluessel
+
+    def adresse(self) -> str:
+        return f"{self.agent.host}:{self.agent.port}"
+
+    def adresse_aendern(self, host: str, port: int, udp_port: int | None = None) -> None:
+        """Dasselbe Gerät unter neuer Adresse (WLAN neu verbunden). Kopplung und Zertifikat bleiben
+        geprüft: Der nächste Kontakt verlangt denselben Fingerabdruck."""
+        self.agent.host, self.agent.port = host, port
+        if udp_port:
+            self.udp_port = udp_port
+
+    def wahlen(self) -> list[tuple[str, str, float]]:
+        wahl = []
+        for k in self._info["kameras"]:
+            richtung = k.get("richtung") or f"Kamera {k['id']}"
+            wahl.append((richtung, k["id"], 1.0))
+            bereich = k.get("zoom_bereich")
+            if bereich and bereich[0] < 0.99:   # darunter schaltet das Handy aufs Weitwinkel
+                wahl.append((f"{richtung} weit ({bereich[0]:g}×)", k["id"], float(bereich[0])))
+        return wahl
+
+    def waehlen(self, kamera_id: str, zoom: float = 1.0) -> None:
+        self.kamera_id, self.zoom = kamera_id, float(zoom)
 
     def fokus_schluessel(self) -> str:
-        return f"{self.name}/{self.kamera_id}"
+        # Weitwinkel ist eine andere Optik: eigener Fokus, eigene Kalibrierung
+        return f"{self.name}/{self.kamera_id}" + ("" if self.zoom == 1.0 else f"z{self.zoom:g}")
 
     def kamera_info(self) -> dict:
         return next((k for k in self._info["kameras"] if k["id"] == self.kamera_id), {})
 
     def beschreibung(self) -> dict:
         g = self._info["geraet"]
-        return {"art": self.art, "name": self.name, "adresse": f"{self.agent.host}:{self.agent.port}",
-                "geraet": g, "kameras": self._info["kameras"]}
+        return {"art": self.art, "name": self.name, "adresse": self.adresse(),
+                "protokoll": self.agent.nummer, "geraet": g, "kameras": self._info["kameras"]}
 
     def zeitquelle(self) -> str:
         return self.kamera_info().get("zeitquelle", "?")
@@ -144,8 +222,26 @@ class AgentKamera(Kamera):
                 raise RuntimeError("kein gemerkter Fokus — erst einmal mit „Fokus messen und merken“ "
                                    "einstellen")
             befehl["fokus_dioptrien"] = wert
+        if self.gesichert:      # die alte App kennt diese Felder nicht
+            befehl.update({"zoom": self.zoom, "vorschau_breite": e.vorschau_breite,
+                           "vorschau_aufnahme_jedes": e.vorschau_aufnahme_jedes,
+                           "ruhe_nach_s": e.ruhe_nach_s})
+            if e.belichtung_max_ns:
+                befehl["belichtung_max_ns"] = int(e.belichtung_max_ns)
+        elif self.zoom != 1.0:
+            raise RuntimeError("Weitwinkel braucht die neue App (Protokoll 2)")
         self.einstellung_ist = self.agent.einstellen(befehl)
         return self.einstellung_ist
+
+    def zustand(self) -> dict:
+        return self.agent.zustand()
+
+    def vorschau_in_aufnahme(self) -> bool:
+        return bool(self.gesichert and (self.einstellung_ist or {}).get("vorschau_aufnahme_jedes"))
+
+    def ruhe(self) -> None:
+        if self.gesichert:
+            self.agent.ruhe()
 
     def uhr_vorher(self) -> None:
         self.vorher = uhr.messen(self.agent.host, self.udp_port)
@@ -158,11 +254,15 @@ class AgentKamera(Kamera):
         self.agent.start(aufnahme_id, umrechnung.zum_agenten(start_ns))
 
     def stoppen(self, aufnahme_id: str) -> None:
-        self.agent.stop(aufnahme_id)
         try:
-            self.nachher = uhr.messen(self.agent.host, self.udp_port)
-        except uhr.UhrFehler:
-            self.nachher = None
+            self.agent.stop(aufnahme_id)
+        finally:
+            # auch wenn die Antwort auf den Stopp ausblieb: Ohne diese Messung fehlt der Aufnahme
+            # die Driftkorrektur, und das Handy nimmt dann meist trotzdem nicht mehr auf
+            try:
+                self.nachher = uhr.messen(self.agent.host, self.udp_port)
+            except uhr.UhrFehler:
+                self.nachher = None
 
     def vorschau_jpeg(self) -> bytes | None:
         return self.agent.vorschau()

@@ -48,6 +48,8 @@ nicht kommerziell, brauchen NVIDIA; simulation-research `mocap/README.md`, „En
 | Ablage | `roh/` unverändert, `videos/` auf ein gemeinsames Raster zugeschnitten (Pose2Sim) | Claude, 14.12.2026, `protokoll/vertrag.md` |
 | Lage der Kameras | Blatt durch den Raum tragen (kein Ausmessen und Anklicken), weil an wechselnden Orten und draußen aufgenommen wird; auf A4, darum ein großer Code statt Schachbrett (Simulation 17.12.2026 in `kern/tafel.py`: Schachbrett auf A4 bis etwa 2 m erkannt, ein Code bis 4–5 m; an keinem Handy geprüft) | Ben, 17.12.2026 („Weg 3 wäre gut, aber geht das mit einem A4 Blatt?“); Bauweise Claude |
 | Fokus und Optik an mehreren Orten | Orte mit Namen: je Ort eigener Fokus, eigene Optik, eigene Lagen; im Fenster wird der Ort vor der Aufnahme gewählt. Anlass: im Büro 1–1,5 m Abstand, im Raum 3–4 m; ein gemerkter Fokus je Handy passt nicht für beides. Verworfen: ein mittlerer Fokus für alle Orte (*ungeprüft*, ob dann beides scharf genug wäre) | Ben, 17.12.2026 („ja, bau A“) |
+| Schutz der Handys im WLAN | Protokoll 2: verschlüsselt (TLS mit einem Zertifikat, das die App selbst erzeugt; der Leitstand merkt sich den Fingerabdruck) und Kopplung über einen Code, den die App zeigt. Ohne Code geht nur `info`. Die alte App (Protokoll 1) bedient der Leitstand weiter und meldet sie als ungesichert | Ben, 18.12.2026 („mach gleich B“); Bauweise mit Kopplungscode Claude, `protokoll/vertrag.md`, „Sicherheit“ |
+| Video-Codec | H.264 bleibt, die Datenrate ist wählbar (20 oder 10 Mbit/s). HEVC nicht: Leitstand, Prüfung und Zuschnitt lesen es zwar (Probe 18.12.2026: ffmpeg 8.1.4, OpenCV 5.1.0, erzeugtes Testvideo), aber zur Wirkung auf die Posenschätzung gibt es nur Zahlen für H.264 (Hardy u. a. 2026, CVBW-Workshop, Volltext gelesen, https://cvbw2026.github.io/assets/papers/4.pdf: Pose2Sim mit RTMPose, QP 21/26/34, Kompression mit dem kleinsten Einfluss, Bildrate mit dem größten) | Ben, 18.12.2026 („Falls das zu Qualitätsverlusten … führt, lieber bei H.264 bleiben“, „Baue auch alle deine übrigen Empfehlungen ein“) |
 | Draußen, ohne Rechner | vorerst nicht; grundsätzlich draußen aufnehmen können. Erst der Laptop draußen (M6a), das Handy als Leitgerät (M6) bleibt zurückgestellt | Ben, 16.12.2026 („ersteinmal nicht, grundsätzlich möchte ich aber draußen aufnehmen können“) |
 
 ## Schritte
@@ -139,13 +141,43 @@ Kamera). Formate laut `ffmpeg -f v4l2 -list_formats all`: MJPEG und YUYV, höchs
   zwei Sekunden, für eine Minute Aufnahme mit drei Kameras also grob eine bis anderthalb Minuten
   (*hochgerechnet*).
   An echten Kameras *ungeprüft*.
+- Protokoll 2 (18.12.2026, `tests/test_sicherheit.py`, `tests/test_oberflaeche.py`, Attrappe mit
+  TLS; die Attrappe lässt ihr Zertifikat von `openssl` erzeugen): ohne Schlüssel nur `info`, sonst
+  401; Kopplung mit Code (falscher Code, richtiger Code, Ablage nur für den Benutzer lesbar);
+  anderes Zertifikat verlangt den Code neu, und der Schlüssel geht dann nicht hinaus; abgerissene
+  Übertragung wird ab der Abbruchstelle fortgesetzt und am Ende über die ganze Datei geprüft;
+  Ruhe auf Befehl und nach Zeit (Zustand, Vorschau und Dateiliste halten nicht wach), Wecken durch
+  „Einstellen“; Vorschau während der Aufnahme; Objektivwahl mit eigenem Schlüssel für Fokus und
+  Optik; Uhr wird auch nach gescheitertem Stopp gemessen; neue Adresse bei gleicher Kennung; die
+  alte App (Attrappe mit Protokoll 1) läuft von Einstellen bis Zuschnitt weiter durch. Im Fenster:
+  Koppeln über den Knopf, Großbild mit erkannter Tafel und Abdeckung während der Aufnahme,
+  Akku-Spalte, Ruhe verlangt „Einstellen“. Erkennen der Tafel im Vorschaubild 960 × 540: rund
+  6 ms je Bild (8 Kerne).
+  An echten Handys *ungeprüft*; was dort zu prüfen ist: `android/README.md`, Prüfliste ab 16.
 
 ## Offen
 
+- **Protokoll 2 an den Handys** (18.12.2026): gebaut und auf der JVM geprüft, an keinem Handy
+  gelaufen. Am ehesten heikel: Vorschau während der Aufnahme (ein drittes Ziel in der
+  Kamerasitzung; ob der Bildtakt hält, zeigt die Lückenprüfung nach der Aufnahme), Weitwinkel
+  über den Zoom, TLS-Handshake je Anfrage (Vorschau dreimal je Sekunde), Ruhe und Wecken.
+  Leitstand und App müssen zusammen wechseln: Die neue App spricht nur Protokoll 2, ein
+  Leitstand vor diesem Stand erreicht sie nicht mehr; der neue Leitstand bedient die alte App
+  weiter.
+- Die Uhr (UDP) ist nicht geschützt (`protokoll/vertrag.md`, „Sicherheit“): Wer im WLAN ist,
+  kann eine Zeitantwort fälschen und damit den Versatz einer Aufnahme verderben, aber nichts
+  holen oder löschen.
+- Meldet sich ein Handy nach einem Wechsel des WLAN neu an? Die App kündigt sich einmal an;
+  ob Android die Ankündigung nach einem Netzwechsel von selbst erneuert, ist *ungeprüft*
+  (`android/README.md`, Prüfliste). Der Leitstand führt die Adresse nach, wenn die Ankündigung
+  kommt (gleiche Kennung).
+- Dauer von Stopp und Dateiliste bei langen Aufnahmen: *ungemessen*. Der Leitstand wartet jetzt
+  60 s auf den Stopp und 120 s auf die Dateiliste (vorher je 5 s; daran scheiterte am 18.12.2026
+  vermutlich die Aufnahme `2026-12-18_140205`, die ohne `aufnahme.json` liegen blieb, *Deutung*).
+
 - Zweite Webcam (USB) und Windows: Regelwerte unter MSMF *ungeprüft*.
-- Abgewähltes Handy: Die Kamera bleibt in der App offen. Protokoll 1 hat keinen Befehl, sie zu
-  schließen (`protokoll/vertrag.md`, Tafel der Befehle); nötig wären Vertrag, Beispiel, Attrappe,
-  Kotlin und ein neuer Stand der App. Von Ben nicht entschieden (18.12.2026).
+- Abgewähltes Handy: schließt mit der neuen App seine Kamera (Befehl `ruhe`, Protokoll 2). Mit
+  der alten App bleibt sie offen.
 - Xiaomi: Fokus fest bei 5,5 (Prüfliste 3) ist **keine** Dioptrienzahl: Das Xiaomi meldet
   `fokus_kalibrierung` `UNCALIBRATED` (17.12.2026, `aufnahme.json` von `2026-12-17_124611_dunkel`),
   der Wert hat also keine physikalische Einheit (Android-Doku). Ob das Bild scharf ist, bleibt vor

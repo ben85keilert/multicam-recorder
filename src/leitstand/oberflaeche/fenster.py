@@ -28,7 +28,9 @@ from ..kern import fokus as fokus_ablage
 from ..kern import orte, protokoll
 from ..kern.ablauf import Sitzung, neue_aufnahme_id
 from ..kern.geraete import AgentKamera, Einstellung, Kamera
+from ..kern.kopplung import KopplungNoetig
 from ..kern.webcam import WebcamKamera, webcams_finden
+from .grossbild import Grossbild
 
 AUFLOESUNGEN = [(1920, 1080), (1280, 720), (640, 480)]
 BILDRATEN = [30, 60]
@@ -36,6 +38,9 @@ NEUER_ORT = "\0neu"     # Eintrag „neuer Ort …“ in der Liste der Orte; kei
 ZEITSPALTE = "  00:00:00  "   # so breit ist die Uhrzeit vor jeder Zeile des Protokolls
 BILD_AN = "background:#222;color:#ccc"
 BILD_AUS = "background:#111;color:#666"
+VORSCHAU_BREITE = 960   # darunter erkennt die Kalibrierhilfe die Tafel schlecht (kern/kalibrierhilfe.py)
+VORSCHAU_JE_S = 3       # so viele Vorschaubilder je Sekunde sollen während der Aufnahme kommen
+HITZE = 3               # ab dieser Wärmestufe warnen: THERMAL_STATUS_SEVERE (android.jar API 36, javap PowerManager)
 
 
 def _senden(signal, *werte) -> None:
@@ -72,7 +77,21 @@ def einstellung_text(r: dict) -> str:
         teile.append(f"Boost {r['boost']}")
     if r.get("weissabgleich"):
         teile.append(f"Weißabgleich {r['weissabgleich']}")
+    if r.get("zoom") not in (None, 1, 1.0):
+        teile.append(f"Zoom {r['zoom']:g}×")
+    if r.get("vorschau_aufnahme_jedes"):
+        teile.append(f"Vorschau in der Aufnahme: jedes {r['vorschau_aufnahme_jedes']}. Bild")
     return ", ".join(teile)
+
+
+class _Bild(QLabel):
+    """Vorschaubild; ein Klick zeigt es groß."""
+
+    geklickt = Signal()
+
+    def mousePressEvent(self, ereignis) -> None:
+        self.geklickt.emit()
+        super().mousePressEvent(ereignis)
 
 
 class _Signale(QObject):
@@ -107,6 +126,11 @@ class Fenster(QMainWindow):
         self.kameras: dict[str, Kamera] = {}
         self.vorschauen: dict[str, QLabel] = {}
         self._vorschau_unterwegs: set[str] = set()
+        self._zustand_unterwegs: set[str] = set()
+        self._gross: dict[str, Grossbild] = {}
+        self._ungekoppelt: dict[str, tuple] = {}    # Kennung → (Name, Host, Port, UDP-Port)
+        self._verbindet: set[tuple[str, int]] = set()
+        self._hitze_gemeldet: set[str] = set()
         self._laufende: set[_Aufgabe] = set()
         self.laeuft = False
         self._beschaeftigt = 0
@@ -139,7 +163,10 @@ class Fenster(QMainWindow):
                             "Kameras")
         self.takt = QTimer(self)
         self.takt.timeout.connect(self._vorschau_holen)
-        self.takt.start(1000)
+        self.takt.start(1000 // VORSCHAU_JE_S)
+        self.puls = QTimer(self)                # Akku, Wärme und Ruhe der Handys
+        self.puls.timeout.connect(self._zustand_holen)
+        self.puls.start(5000)
         self.uhr = QTimer(self)                 # Dauer in der Standzeile weiterzählen
         self.uhr.timeout.connect(self._stand_zeigen)
         self.uhr.start(250)
@@ -152,9 +179,13 @@ class Fenster(QMainWindow):
         links = QWidget()
         spalte = QVBoxLayout(links)
 
-        self.tafel = QTableWidget(0, 4)
-        self.tafel.setHorizontalHeaderLabels(["Kamera", "Art", "Adresse", "Zustand"])
-        self.tafel.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.tafel = QTableWidget(0, 5)
+        self.tafel.setHorizontalHeaderLabels(["Kamera", "Objektiv", "Adresse", "Zustand", "Akku"])
+        kopf = self.tafel.horizontalHeader()
+        kopf.setSectionResizeMode(0, QHeaderView.Stretch)
+        kopf.setMinimumSectionSize(70)
+        for spalte_ in range(1, 5):
+            kopf.setSectionResizeMode(spalte_, QHeaderView.ResizeToContents)
         self.tafel.verticalHeader().hide()
         self.tafel.setSelectionMode(QTableWidget.NoSelection)
         spalte.addWidget(QLabel("<b>Kameras</b> (Haken = nimmt teil)"))
@@ -167,6 +198,12 @@ class Fenster(QMainWindow):
         b.setToolTip("Handy von Hand hinzufügen: IP:Port, wie die App sie anzeigt")
         b.clicked.connect(self.adresse_eingeben)
         reihe.addWidget(b)
+        self.k_koppeln = QPushButton("Koppeln …")
+        self.k_koppeln.setToolTip("Ein gefundenes Handy zum ersten Mal verbinden: den Kopplungscode "
+                                  "eingeben, den die App anzeigt")
+        self.k_koppeln.clicked.connect(self.koppeln)
+        self.k_koppeln.setEnabled(False)
+        reihe.addWidget(self.k_koppeln)
         spalte.addLayout(reihe)
 
         einst = QGroupBox("Einstellung (für alle gleich)")
@@ -210,9 +247,37 @@ class Fenster(QMainWindow):
         self.name.setPlaceholderText("leer = Datum und Uhrzeit")
         raster.addWidget(QLabel("Name"), 4, 0)
         raster.addWidget(self.name, 4, 1)
+        self.belichtung = QComboBox()
+        self.belichtung.addItem("messen (bis 0,9 Bilddauer)", None)
+        self.belichtung.addItem("kurz, höchstens 5 ms (Kalibrieren)", 5_000_000)
+        self.belichtung.addItem("sehr kurz, höchstens 2 ms", 2_000_000)
+        self.belichtung.setToolTip("Für Aufnahmen mit bewegter Tafel: Bei langer Belichtung verwischen "
+                                   "die Codes. Kürzer belichtet rauscht das Bild mehr (höhere ISO). "
+                                   "Wirkt nur bei Handys mit der neuen App.")
+        raster.addWidget(QLabel("Belichtung"), 6, 0)
+        raster.addWidget(self.belichtung, 6, 1)
+        self.bitrate = QComboBox()
+        self.bitrate.addItem("20 Mbit/s", 20_000_000)
+        self.bitrate.addItem("10 Mbit/s (halbe Dateigröße)", 10_000_000)
+        raster.addWidget(QLabel("Datenrate"), 7, 0)
+        raster.addWidget(self.bitrate, 7, 1)
+        self.ruhe = QComboBox()
+        for text, sekunden in (("nach 5 min", 300), ("nach 15 min", 900), ("nach 60 min", 3600), ("nie", 0)):
+            self.ruhe.addItem(text, sekunden)
+        self.ruhe.setCurrentIndex(1)
+        self.ruhe.setToolTip("Handys schließen ihre Kamera, wenn so lange kein Befehl kam; das spart "
+                             "Akku und Wärme. Danach „Einstellen“ drücken.")
+        raster.addWidget(QLabel("Ruhe"), 8, 0)
+        raster.addWidget(self.ruhe, 8, 1)
+        self.vorschau_an = QCheckBox("Vorschau auch während der Aufnahme")
+        self.vorschau_an.setChecked(True)
+        self.vorschau_an.setToolTip(f"Etwa {VORSCHAU_JE_S} Bilder je Sekunde, klein. Zum Kalibrieren nötig, "
+                                    "um die Tafel im Bild zu führen. Abschalten, wenn die Prüfung nach "
+                                    "der Aufnahme Lücken im Bildtakt meldet.")
+        raster.addWidget(self.vorschau_an, 9, 0, 1, 2)
         self.loeschen = QCheckBox("nach dem Einsammeln auf den Handys löschen")
         self.loeschen.setChecked(True)
-        raster.addWidget(self.loeschen, 6, 0, 1, 2)
+        raster.addWidget(self.loeschen, 10, 0, 1, 2)
         spalte.addWidget(einst)
 
         reihe = QHBoxLayout()
@@ -261,9 +326,9 @@ class Fenster(QMainWindow):
         teiler = QSplitter()
         teiler.addWidget(links)
         teiler.addWidget(rechts)
-        teiler.setSizes([420, 700])
+        teiler.setSizes([600, 700])
         self.setCentralWidget(teiler)
-        self.resize(1150, 700)
+        self.resize(1300, 820)
 
     def _ziel_waehlen(self) -> None:
         pfad = QFileDialog.getExistingDirectory(self, "Ablage wählen", self.ziel.text())
@@ -449,6 +514,10 @@ class Fenster(QMainWindow):
         self.k_einstellen.setEnabled(frei and not self.laeuft)
         self.k_start.setEnabled(frei and not self.laeuft)
         self.k_stopp.setEnabled(self.laeuft)
+        for zeile in range(self.tafel.rowCount()):      # Objektiv nicht mitten im Ablauf wechseln
+            wahl = self.tafel.cellWidget(zeile, 1)
+            if wahl is not None:
+                wahl.setEnabled(frei and not self.laeuft)
 
     def gewaehlt(self) -> list[Kamera]:
         auswahl = []
@@ -466,7 +535,9 @@ class Fenster(QMainWindow):
 
     def kamera_hinzufuegen(self, k: Kamera, adresse: str) -> None:
         s = k.schluessel()
-        if s in self.kameras:
+        kennung = getattr(k, "kennung", None)
+        if s in self.kameras or (kennung and any(
+                getattr(andere, "kennung", None) == kennung for andere in self.kameras.values())):
             return
         self.kameras[s] = k
         self._an[s] = True
@@ -478,16 +549,54 @@ class Fenster(QMainWindow):
         feld.setCheckState(Qt.Checked)
         self.tafel.setItem(zeile, 0, feld)
         for spalte, text in ((1, "Handy" if k.art == "agent" else "Webcam"), (2, adresse),
-                             (3, "gefunden")):
+                             (3, "gefunden"), (4, "")):
             self.tafel.setItem(zeile, spalte, QTableWidgetItem(text))
-        bild = QLabel(k.name)
+        wahlen = k.wahlen()
+        if len(wahlen) > 1:     # vorn, hinten, Weitwinkel
+            wahl = QComboBox()
+            for text, kamera_id, zoom in wahlen:
+                wahl.addItem(text, (kamera_id, zoom))
+            wahl.activated.connect(lambda _index, s=s, wahl=wahl: self._objektiv_gewaehlt(s, wahl))
+            self.tafel.setCellWidget(zeile, 1, wahl)
+        bild = _Bild(k.name)
         bild.setFixedSize(320, 200)
         bild.setAlignment(Qt.AlignCenter)
         bild.setStyleSheet(BILD_AN)
+        bild.setToolTip("Klick: groß zeigen, mit Hilfe für die Optik-Tafel")
+        bild.geklickt.connect(lambda s=s: self.grossbild_zeigen(s))
         n = len(self.vorschauen)
         self.raster.addWidget(bild, n // 2, n % 2)
         self.vorschauen[s] = bild
         self.melden(f"{k.name} ({adresse}) hinzugefügt.", "Kameras")
+        if k.art == "agent" and not k.gesichert:
+            self.melden(f"{k.name} spricht noch Protokoll 1: Verbindung unverschlüsselt und ohne "
+                        "Kopplung, jeder im selben WLAN kann das Handy steuern. App aktualisieren.")
+
+    def _objektiv_gewaehlt(self, s: str, wahl: QComboBox) -> None:
+        kamera_id, zoom = wahl.currentData()
+        k = self.kameras[s]
+        if (kamera_id, zoom) == (k.kamera_id, k.zoom):
+            return
+        k.waehlen(kamera_id, zoom)
+        self._neu_einstellen.add(s)
+        if self._an.get(s):
+            self._zustand(s, "nicht eingestellt")
+        self.melden(f"{k.name}: {wahl.currentText()} gewählt: vor dem Start „Einstellen“. Fokus und "
+                    "Optik gelten je Objektiv.", "Kameras")
+
+    def grossbild_zeigen(self, s: str) -> Grossbild:
+        gross = self._gross.get(s)
+        if gross is None:
+            def rechnen(fn, wert, fertig):
+                aufgabe = _Aufgabe(fn, wert)
+                aufgabe.signale.fertig.connect(fertig)
+                aufgabe.signale.fehler.connect(lambda _t: fertig(None))
+                self._ausfuehren(aufgabe)
+
+            gross = self._gross[s] = Grossbild(self.kameras[s].name, rechnen, self)
+        gross.show()
+        gross.raise_()
+        return gross
 
     def _zustand(self, s: str, text: str) -> None:
         zeile = self._zeile(s)
@@ -495,8 +604,9 @@ class Fenster(QMainWindow):
             self.tafel.item(zeile, 3).setText(text)
 
     def _haken_geaendert(self, feld: QTableWidgetItem) -> None:
-        """Haken weg: Die Kamera ist aus. Kein Bild, keine Anfragen; eine Webcam wird freigegeben.
-        Ein Handy lässt seine Kamera in der App offen: Protokoll 1 hat keinen Befehl dafür."""
+        """Haken weg: Die Kamera ist aus. Kein Bild, keine Anfragen; eine Webcam wird freigegeben,
+        ein Handy schließt seine Kamera (Befehl `ruhe`). Mit der alten App (Protokoll 1) bleibt die
+        Kamera im Handy offen: Dort gibt es den Befehl nicht."""
         s = feld.data(Qt.UserRole)
         if feld.column() != 0 or s not in self.kameras:
             return
@@ -523,9 +633,14 @@ class Fenster(QMainWindow):
                 self._neu_einstellen.add(s)
                 self._hintergrund(k.schliessen, was=f"{k.name} ausschalten")
                 self.melden(f"{k.name} ausgeschaltet, Kamera freigegeben.", "Kameras")
+            elif k.gesichert:
+                self._neu_einstellen.add(s)
+                self._hintergrund(k.ruhe, was=f"{k.name} in die Ruhe schicken",
+                                  fehler=lambda t, k=k: self.melden(f"{k.name}: Ruhe: {t.splitlines()[0]}"))
+                self.melden(f"{k.name} abgewählt: Das Handy schließt seine Kamera.", "Kameras")
             else:
                 self.melden(f"{k.name} abgewählt: kein Bild, keine Anfragen mehr. Die Kamera im Handy "
-                            "bleibt in der App offen.", "Kameras")
+                            "bleibt in der App offen (alte App).", "Kameras")
         else:
             bild.setText(k.name)
             bild.setStyleSheet(BILD_AN)
@@ -553,13 +668,32 @@ class Fenster(QMainWindow):
 
     @Slot(object)
     def _fund_aufnehmen(self, fund) -> None:
+        if fund.kennung:
+            for s, k in self.kameras.items():
+                if getattr(k, "kennung", None) != fund.kennung:
+                    continue
+                if (k.agent.host, k.agent.port) != (fund.host, fund.port):
+                    # Dasselbe Handy unter neuer Adresse (WLAN neu verbunden). Das Zertifikat wird
+                    # beim nächsten Kontakt wieder verlangt; eine falsche Ankündigung bekäme nichts.
+                    alt = k.adresse()
+                    k.adresse_aendern(fund.host, fund.port, fund.udp_port)
+                    zeile = self._zeile(s)
+                    if zeile is not None:
+                        self.tafel.item(zeile, 2).setText(k.adresse())
+                    self.melden(f"{k.name}: neue Adresse {k.adresse()} (vorher {alt}).", "Kameras")
+                return
+            if fund.kennung in self._ungekoppelt:
+                name = self._ungekoppelt[fund.kennung][0]
+                self._ungekoppelt[fund.kennung] = (name, fund.host, fund.port, fund.udp_port)
+                return
         if f"agent:{fund.host}:{fund.port}" in self.kameras:
             return
-        if fund.protokoll not in (None, str(protokoll.PROTOKOLL)):
-            self.melden(f"{fund.name}: Protokoll {fund.protokoll}, erwartet {protokoll.PROTOKOLL}",
-                        "Kameras")
+        nummer = int(fund.protokoll) if fund.protokoll and fund.protokoll.isdigit() else None
+        if nummer is not None and nummer not in protokoll.UNTERSTUETZT:
+            self.melden(f"{fund.name}: Protokoll {fund.protokoll}, der Leitstand kann "
+                        f"{' und '.join(map(str, protokoll.UNTERSTUETZT))}", "Kameras")
             return
-        self._agent_verbinden(fund.host, fund.port, fund.udp_port)
+        self._agent_verbinden(fund.host, fund.port, fund.udp_port, nummer=nummer)
 
     def adresse_eingeben(self) -> None:
         text, ok = QInputDialog.getText(self, "Handy hinzufügen", "IP:Port (wie in der App angezeigt)",
@@ -572,20 +706,77 @@ class Fenster(QMainWindow):
         if not port.isdigit():
             self.melden(f"Ungültige Adresse: {text}", "Kameras")
             return
-        self._agent_verbinden(host, int(port), None)
+        self._agent_verbinden(host, int(port), None, gleich_koppeln=True)
 
-    def _agent_verbinden(self, host: str, port: int, udp_port: int | None) -> None:
-        self._hintergrund(lambda: AgentKamera(host, port, udp_port=udp_port),
-                          fertig=lambda k: self.kamera_hinzufuegen(k, f"{host}:{port}"),
-                          fehler=lambda t: self.melden(f"{host}:{port}: {t.splitlines()[0]}", "Kameras"),
-                          was=f"Verbinden mit {host}:{port}")
+    def _agent_verbinden(self, host: str, port: int, udp_port: int | None, code: str | None = None,
+                         nummer: int | None = None, gleich_koppeln: bool = False) -> None:
+        """`gleich_koppeln`: Fehlt die Kopplung, sofort nach dem Code fragen (Adresse von Hand).
+        Bei Funden aus dem Netz nicht: Ein Dialog soll nicht ungefragt aufgehen, etwa mitten in
+        einer Aufnahme; dafür gibt es den Knopf „Koppeln …“."""
+        if (host, port) in self._verbindet:
+            return
+        self._verbindet.add((host, port))
+
+        def verbinden():
+            try:
+                return AgentKamera(host, port, udp_port=udp_port, code=code, nummer=nummer)
+            except KopplungNoetig as noetig:
+                return noetig
+
+        def fertig(k):
+            self._verbindet.discard((host, port))
+            if isinstance(k, KopplungNoetig):
+                self._ungekoppelt[k.kennung] = (k.name, host, port, udp_port)
+                self._koppeln_knopf()
+                self.melden(f"{host}:{port}: {k} („Koppeln …“).", "Kameras")
+                if gleich_koppeln:
+                    self.koppeln()
+                return
+            self._ungekoppelt.pop(getattr(k, "kennung", None), None)
+            self._koppeln_knopf()
+            self.kamera_hinzufuegen(k, f"{host}:{port}")
+
+        def fehler(text):
+            self._verbindet.discard((host, port))
+            self.melden(f"{host}:{port}: {text.splitlines()[0]}", "Kameras")
+
+        self._hintergrund(verbinden, fertig=fertig, fehler=fehler, was=f"Verbinden mit {host}:{port}")
+
+    def _koppeln_knopf(self) -> None:
+        anzahl = len(self._ungekoppelt)
+        self.k_koppeln.setEnabled(anzahl > 0)
+        self.k_koppeln.setText(f"Koppeln … ({anzahl})" if anzahl else "Koppeln …")
+
+    def code_erfragen(self, name: str) -> str | None:
+        text, ok = QInputDialog.getText(
+            self, "Koppeln", f"Kopplungscode von {name}\n(steht in der App auf dem Handy, 16 Zeichen):")
+        if not ok or not text.strip():
+            return None
+        try:
+            return protokoll.code_normal(text)
+        except protokoll.ProtokollFehler as f:
+            self.melden(f"{name}: {f}.", "Kameras")
+            return None
+
+    def koppeln(self) -> None:
+        """Fragt für jedes gefundene, noch nicht gekoppelte Handy nach dem Code und verbindet."""
+        for _kennung, (name, host, port, udp_port) in list(self._ungekoppelt.items()):
+            code = self.code_erfragen(name)
+            if code:
+                self._agent_verbinden(host, port, udp_port, code=code)
 
     # ------------------------------------------------------------------ Ablauf
 
     def _einstellung(self) -> Einstellung:
         b, h = self.aufloesung.currentData()
-        return Einstellung(breite=b, hoehe=h, bildrate=self.bildrate.currentData(),
-                           fokus=self.fokus.currentData())
+        rate = self.bildrate.currentData()
+        return Einstellung(breite=b, hoehe=h, bildrate=rate, bitrate=self.bitrate.currentData(),
+                           fokus=self.fokus.currentData(),
+                           belichtung_max_ns=self.belichtung.currentData(),
+                           vorschau_breite=VORSCHAU_BREITE,
+                           vorschau_aufnahme_jedes=max(1, round(rate / VORSCHAU_JE_S))
+                           if self.vorschau_an.isChecked() else 0,
+                           ruhe_nach_s=self.ruhe.currentData())
 
     def einstellen(self) -> None:
         kameras = self.gewaehlt()
@@ -674,7 +865,9 @@ class Fenster(QMainWindow):
             self._zustand(k.schluessel(), "einsammeln")
 
         def ablauf():
-            self._stand_senden("Stopp an alle Kameras senden")
+            # Ein Handy antwortet erst, wenn sein Video abgeschlossen ist; je länger die Aufnahme,
+            # desto länger (*ungemessen*)
+            self._stand_senden("Stopp: die Kameras schließen ihr Video ab")
             ergebnis = sitzung.stoppen()
             for s, r in ergebnis.items():
                 if isinstance(r, Exception):
@@ -700,13 +893,16 @@ class Fenster(QMainWindow):
     # ------------------------------------------------------------------ Vorschau
 
     def _vorschau_holen(self) -> None:
-        if self.laeuft:
-            return
-        for s in [k.schluessel() for k in self.gewaehlt()]:
+        for k in self.gewaehlt():
+            s = k.schluessel()
+            if self.laeuft and not k.vorschau_in_aufnahme():
+                continue
+            if s in self._neu_einstellen:       # Kamera zu (aus, Ruhe) oder anderes Objektiv gewählt
+                continue
             if s in self._vorschau_unterwegs:  # langsames Handy: nicht stapeln
                 continue
             self._vorschau_unterwegs.add(s)
-            aufgabe = _Aufgabe(self.kameras[s].vorschau_jpeg)
+            aufgabe = _Aufgabe(k.vorschau_jpeg)
             aufgabe.signale.fertig.connect(lambda daten, s=s: self._vorschau_zeigen(s, daten))
             aufgabe.signale.fehler.connect(lambda _t, s=s: self._vorschau_unterwegs.discard(s))
             self._ausfuehren(aufgabe)
@@ -719,6 +915,53 @@ class Fenster(QMainWindow):
         if bild.loadFromData(daten):
             ziel = self.vorschauen[s]
             ziel.setPixmap(bild.scaled(ziel.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        gross = self._gross.get(s)
+        if gross is not None and gross.isVisible():
+            gross.zeigen(daten)
+
+    # ------------------------------------------------------------------ Akku, Wärme, Ruhe
+
+    def _zustand_holen(self) -> None:
+        for s, k in self.kameras.items():
+            if k.art != "agent" or not self._an.get(s) or s in self._zustand_unterwegs:
+                continue
+            self._zustand_unterwegs.add(s)
+            aufgabe = _Aufgabe(k.zustand)
+            aufgabe.signale.fertig.connect(lambda z, s=s: self._zustand_zeigen(s, z))
+            aufgabe.signale.fehler.connect(lambda _t, s=s: self._zustand_zeigen(s, None))
+            self._ausfuehren(aufgabe)
+
+    def _zustand_zeigen(self, s: str, z: dict | None) -> None:
+        self._zustand_unterwegs.discard(s)
+        zeile = self._zeile(s)
+        if zeile is None:
+            return
+        if z is None:
+            self.tafel.item(zeile, 4).setText("nicht erreichbar")
+            return
+        k = self.kameras[s]
+        teile = [f"{z['akku']:.0%}"] if isinstance(z.get("akku"), (int, float)) else []
+        if isinstance(z.get("akku_temperatur_c"), (int, float)):
+            teile.append(f"{z['akku_temperatur_c']:.0f} °C")
+        waerme = z.get("waerme") or 0
+        if waerme >= HITZE:
+            teile.append("heiß")
+            if s not in self._hitze_gemeldet:
+                self._hitze_gemeldet.add(s)
+                self.melden(f"{k.name}: Das Handy meldet Hitze (Stufe {waerme}). Es kann die Bildrate "
+                            "drosseln; abkühlen lassen, aus der Sonne, Hülle ab.")
+        else:
+            self._hitze_gemeldet.discard(s)
+        self.tafel.item(zeile, 4).setText(", ".join(teile))
+        if self.laeuft or self._im_ablauf or not self._an.get(s) or s in self._neu_einstellen:
+            return
+        if z["zustand"] in ("ruhe", "bereit") and self.tafel.item(zeile, 3).text().startswith("eingestellt"):
+            # Das Handy hat seine Kamera geschlossen (Ruhe) oder die App ist neu gestartet
+            self._neu_einstellen.add(s)
+            self._zustand(s, "Ruhe" if z["zustand"] == "ruhe" else "nicht eingestellt")
+            self.melden(f"{k.name}: " + ("in der Ruhe, Kamera geschlossen" if z["zustand"] == "ruhe"
+                                         else "nicht mehr eingestellt (App neu gestartet?)")
+                        + ": vor dem Start „Einstellen“.", "Kameras")
 
     # ------------------------------------------------------------------ Ende
 
@@ -747,6 +990,9 @@ class Fenster(QMainWindow):
                 return
         self.takt.stop()
         self.uhr.stop()
+        self.puls.stop()
+        for gross in self._gross.values():
+            gross.close()
         if self.suche:
             self.suche.beenden()
         if not self._beschaeftigt:      # sonst arbeitet der Hintergrund noch mit den Kameras

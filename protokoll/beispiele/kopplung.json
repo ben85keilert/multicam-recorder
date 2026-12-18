@@ -1,0 +1,8 @@
+{
+  "code_angezeigt": "ABCD-EFGH-JKLM-NPQR",
+  "code": "ABCDEFGHJKLMNPQR",
+  "fingerabdruck": "67abfd1cf15308e62c4bb7c127a2de89b796bc18bc6598456805641051b57e14",
+  "schluessel_leitgeraet": "05b723d0f48bfc08642a7a4b62fb72cf992d577bb91974d5dc399c19d7046bda",
+  "beweis_agent": "531fc159d8026146701d394581bee20e6b7e19f03e2a36488c4bc57fa70ba918",
+  "kopf": "Authorization: Multicam 05b723d0f48bfc08642a7a4b62fb72cf992d577bb91974d5dc399c19d7046bda"
+}

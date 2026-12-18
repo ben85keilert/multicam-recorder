@@ -60,6 +60,18 @@ class KalibrierFehler(Exception):
 
 # ---------------------------------------------------------------- Erkennen
 
+MINDEST_ECKEN = 8       # weniger Ecken in einem Bild: zählt nicht für die Optik
+
+
+def felder(ecken: np.ndarray, groesse: tuple[int, int]) -> np.ndarray:
+    """In welchen Feldern der Bildfläche (Raster 4 breit × 6 hoch) Ecken liegen: 6 × 4 wahr/falsch."""
+    raster = np.zeros((6, 4), bool)
+    if len(ecken):
+        raster[np.clip((ecken[:, 1] / groesse[1] * 6).astype(int), 0, 5),
+               np.clip((ecken[:, 0] / groesse[0] * 4).astype(int), 0, 3)] = True
+    return raster
+
+
 def _parameter() -> cv2.aruco.DetectorParameters:
     p = cv2.aruco.DetectorParameters()
     p.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
@@ -144,9 +156,9 @@ def _auswahl(sichten: list[tuple[np.ndarray, np.ndarray]], groesse: tuple[int, i
 def optik_rechnen(sichten: list[tuple[np.ndarray, np.ndarray]], groesse: tuple[int, int],
                   hoechstens: int = 60) -> Optik:
     """Optik aus erkannten Tafel-Ecken; `sichten` = je Bild (N × 2 Pixel, N Nummern), `groesse` = (Breite, Höhe)."""
-    sichten = [(e, n) for e, n in sichten if len(n) >= 8]
+    sichten = [(e, n) for e, n in sichten if len(n) >= MINDEST_ECKEN]
     if len(sichten) < 10:
-        raise KalibrierFehler(f"Tafel nur in {len(sichten)} Bildern mit mindestens 8 Ecken erkannt, "
+        raise KalibrierFehler(f"Tafel nur in {len(sichten)} Bildern mit mindestens {MINDEST_ECKEN} Ecken erkannt, "
                               "nötig sind 10 (besser 30)")
     sichten = _auswahl(sichten, groesse, hoechstens)
     alle = tafel.optik_tafel().getChessboardCorners()
@@ -168,8 +180,7 @@ def optik_rechnen(sichten: list[tuple[np.ndarray, np.ndarray]], groesse: tuple[i
         rms, K, D, tvecs, je_bild = rechnen(sichten)
     raster = np.zeros((6, 4), bool)
     for e, _ in sichten:
-        raster[np.clip((e[:, 1] / groesse[1] * 6).astype(int), 0, 5),
-               np.clip((e[:, 0] / groesse[0] * 4).astype(int), 0, 3)] = True
+        raster |= felder(e, groesse)
     weite = [float(np.linalg.norm(t)) for t in tvecs]
     return Optik(groesse[0], groesse[1], K.tolist(), [float(x) for x in D.flatten()[:4]],
                  round(float(rms), 3), len(sichten), round(float(raster.mean()), 2),
@@ -512,7 +523,10 @@ def _fokus_anders(fokus, damals) -> bool:
 
 
 def _schluessel(kamera: dict, groesse: tuple[int, int]) -> str:
-    return optik_schluessel(kamera["geraet"]["name"], str(kamera.get("einstellung", {}).get("kamera", "0")), *groesse)
+    e = kamera.get("einstellung", {})
+    zoom = e.get("zoom")        # Weitwinkel ist eine andere Optik (wie Kamera.fokus_schluessel)
+    wahl = str(e.get("kamera", "0")) + ("" if zoom in (None, 1, 1.0) else f"z{zoom:g}")
+    return optik_schluessel(kamera["geraet"]["name"], wahl, *groesse)
 
 
 def optik_aus_aufnahme(ordner: Path, melden=print) -> dict[str, Optik]:

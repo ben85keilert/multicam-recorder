@@ -6,7 +6,18 @@ Die Dateien bleiben im Speicher der App (`filesDir/aufnahmen`), nicht in der Gal
 der Sicherung; der Leitstand holt sie ab und löscht sie danach. Protokoll:
 [`../protokoll/vertrag.md`](../protokoll/vertrag.md).
 
-**Stand 14.12.2026 abends: läuft am Pixel 10 (Android 37).** Punkte 1–8 (8 mit Laptop-Kamera und mit Handy 2)
+**Stand 18.12.2026: Protokoll 2 gebaut, übersetzt und auf der JVM geprüft, an keinem Handy
+gelaufen.** Neu: HTTPS mit eigenem Zertifikat und Kopplungscode, Ruhe (Kamera zu nach Zeit oder auf
+Befehl), Vorschau während der Aufnahme, Zoom (Weitwinkel), Obergrenze der Belichtung, Größe der
+Vorschau, Datei holen ab einer Stelle, Akku-Temperatur und Wärmestufe im Zustand, Kennung des
+Geräts. Geprüft mit `./gradlew assembleDebug testDebugUnitTest` (25 Prüfungen, davon die
+Gegenprobe übersprungen) und einmal von Hand gegen Python/OpenSSL (Abschnitt „Gegenprobe“). Am
+Gerät offen: Prüfliste 16–24. **Ein Leitstand vor diesem Stand erreicht die neue App nicht mehr**
+(er spricht unverschlüsselt und `/v1`), und der neue Leitstand erreicht eine App vor diesem Stand
+nur, soweit er Protokoll 1 noch kann. Die Ergebnisse der Prüfliste 1–11 stammen von App-Ständen
+mit Protokoll 1.
+
+**Stand 14.12.2026 abends (Protokoll 1): läuft am Pixel 10 (Android 37).** Punkte 1–8 (8 mit Laptop-Kamera und mit Handy 2)
 der Prüfliste bestanden; 10: Bildrate hält, Bild bei einer Lampe schwarz, Pixel nutzt nur ISO 537 (offen). **Handy 2 (Xiaomi 21081111RG, Android 14):** Punkte 1–8 bestanden (8 mit dem Pixel). Tablet noch nicht.
 
 **Befund Bildrate:** Das Pixel hält die Bildrate in jeder Aufnahme exakt, aber nicht immer genau 30:
@@ -28,7 +39,55 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Ohne adb: die APK aufs Handy bringen und dort öffnen. Beim ersten Start fragt die App nach
 Kamera und Benachrichtigungen; danach läuft der Agent als Dienst (Benachrichtigung
-„Multicam-Agent bereit“) und zeigt groß `IP:8765` für den Leitstand.
+„Multicam-Agent bereit“) und zeigt den Kopplungscode und seine Adressen (`IP:8765`) für den
+Leitstand.
+
+## Kopplung und Verschlüsselung (Protokoll 2)
+
+Vertrag: [`../protokoll/vertrag.md`](../protokoll/vertrag.md), Abschnitt „Sicherheit“.
+
+- **Zertifikat:** Beim ersten Start erzeugt die App ein Schlüsselpaar (EC P-256) und ein selbst
+  unterschriebenes Zertifikat, von Hand in DER gesetzt (`Zertifikat.kt`, ohne Bibliothek), und legt
+  beides in `filesDir/agent.p12` ab. Der Fingerabdruck ist SHA-256 über das Zertifikat.
+- **Kopplungscode** und **Kennung** werden einmal gewürfelt und liegen in den Einstellungen `agent`
+  der App. Der Code steht groß auf dem Bildschirm, in Vierergruppen.
+- Alle drei bleiben, bis die App deinstalliert wird oder ihre Daten gelöscht werden; dann müssen
+  alle Leitgeräte neu koppeln. Einen Knopf „neuer Code“ gibt es nicht. Sie liegen nur im privaten
+  Speicher der App und nicht in der Sicherung (`allowBackup` aus). *Ungeprüft am Gerät:* dass sie
+  ein Update der App überstehen.
+- Ohne den Schlüssel aus Code und Fingerabdruck beantwortet der Agent nur `GET /v2/info`; alles
+  andere nach einer halben Sekunde mit 401.
+
+## Gegenprobe mit dem Leitstand (ohne Handy)
+
+`GegenprobeTest` startet den echten Server des Agenten (TLS, Kopplung, UDP-Uhr) mit einer Attrappe
+der Kamera auf dem Rechner. Sie schreibt beim Stopp ein „Video“ von gut 3 MB und 60 Zeiten. Der
+Test läuft nur, wenn `MULTICAM_GEGENPROBE` den Pfad einer JSON-Datei nennt; dorthin schreibt er
+`http_port`, `udp_port`, `kennung`, `code`, `fingerabdruck` (Adresse `127.0.0.1`). Er endet nach
+`MULTICAM_GEGENPROBE_S` Sekunden (Vorgabe 90) oder sobald die Datei gelöscht wird.
+
+```bash
+cd android
+MULTICAM_GEGENPROBE=/pfad/gegenprobe.json MULTICAM_GEGENPROBE_S=90 \
+  ./gradlew cleanTestDebugUnitTest testDebugUnitTest --tests 'io.github.ben85keilert.multicam.GegenprobeTest'
+```
+
+`cleanTestDebugUnitTest` muss dabeistehen: Gradle hält den Test sonst für erledigt und startet
+nichts. **18.12.2026, Rechner (Fedora, Java des Gradle-Laufs), von Hand mit Python `ssl` und
+`http.client`:** TLS 1.3, Fingerabdruck gleich, `openssl verify -check_ss_sig` auf das Zertifikat
+„OK“; `info` ohne Schlüssel 200, `zustand` ohne Schlüssel 401 nach 0,51 s, Beweis der Kopplung
+stimmt; einstellen, Uhr, start, stop; Dateiliste 15 ms nach dem Stopp (Prüfsummen vorgerechnet);
+Datei ganz und ab Byte 1 000 000 (206, `Content-Range: bytes 1000000-3150048/3150049`), beides
+zusammen mit richtiger Prüfsumme; hinter dem Ende 416; mit `ruhe_nach_s` = 5 nach 6,5 s Zustand
+`ruhe`, Vorschau dann 409 `ruhe`.
+
+**Am selben Tag mit dem Leitstand selbst** (`AgentKamera` aus `src/leitstand/kern/geraete.py`,
+Skript nicht im Repo): ohne Code „noch nicht gekoppelt“, falscher Code nach 0,53 s abgewiesen,
+mit Code gekoppelt und danach ohne Code aus der Ablage verbunden; Einstellen mit allen neuen
+Feldern, Versatz 5 s auf 5 µs getroffen (Laufzeit 234 µs), Start, Zustand `wartet` und
+`aufnahme`, Vorschau während der Aufnahme, Stopp, Dateien geholt und geprüft, Rest ab Byte
+1 000 000 gleich dem Ende der Datei, 416 hinter dem Ende, gelöscht; Ruhe auf Befehl, Start in der
+Ruhe abgewiesen („erst einstellen“), Einstellen weckt.
 
 ## Aktualisieren
 
@@ -64,14 +123,15 @@ Die App holt neue Versionen selbst aus den Releases dieses Repos auf GitHub (Ben
 
 | Datei | Was |
 |---|---|
-| `Protokoll.kt` | Vertrag: UDP-Pakete, Namen, Befehle lesen, Antworten bauen (JVM-prüfbar) |
-| `HttpServer.kt` | kleiner HTTP/1.1-Server, eine Anfrage je Verbindung (JVM-prüfbar) |
+| `Protokoll.kt` | Vertrag: UDP-Pakete, Namen, Befehle lesen, Antworten bauen, Kopplungscode und Schlüssel rechnen (JVM-prüfbar) |
+| `Zertifikat.kt` | Schlüsselpaar und selbst unterschriebenes Zertifikat (DER von Hand), Ablage als PKCS12, Fingerabdruck, `SSLContext` für den Server (JVM-prüfbar) |
+| `HttpServer.kt` | kleiner HTTP/1.1-Server, mit TLS, eine Anfrage je Verbindung, Datei ab einer Stelle (JVM-prüfbar) |
 | `UhrDienst.kt` | Antwort auf Uhr-Anfragen mit der eigenen Zeit (JVM-prüfbar) |
-| `Ablage.kt` | Dateien der Aufnahmen, Prüfsummen (JVM-prüfbar) |
-| `Agent.kt` | Zustände und Befehle; Schnittstelle `Kamera` (JVM-prüfbar mit Attrappe) |
-| `Kamera2.kt` | Camera2 + MediaRecorder: Einstellen, Sperren, Aufnahme, Zeit je Bild, Vorschau |
-| `AgentDienst.kt` | Vordergrunddienst „camera“, Wach- und WLAN-Sperre, mDNS-Ankündigung |
-| `MainActivity.kt` | ein Bildschirm: Name, Adresse, Zustand, Vorschau, Stand des Updates |
+| `Ablage.kt` | Dateien der Aufnahmen, Prüfsummen, je Datei einmal gerechnet (JVM-prüfbar) |
+| `Agent.kt` | Zustände und Befehle, Prüfung des Schlüssels, Ruhe; Schnittstelle `Kamera` (JVM-prüfbar mit Attrappe) |
+| `Kamera2.kt` | Camera2 + MediaRecorder: Einstellen, Sperren, Zoom, Aufnahme, Zeit je Bild, Vorschau (auch während der Aufnahme), Ruhe |
+| `AgentDienst.kt` | Vordergrunddienst „camera“, Wach- und WLAN-Sperre, mDNS-Ankündigung, Kennung, Code, Takt der Ruhe, Akku-Temperatur und Wärmestufe |
+| `MainActivity.kt` | ein Bildschirm: Name, Kopplungscode, Adressen, Zustand, Vorschau, Stand des Updates |
 | `Aktualisierung.kt` | Release lesen, Version vergleichen, Prüfsumme, wann installiert werden darf (JVM-prüfbar) |
 | `Selbstaktualisierung.kt` | Suchen, Laden, Installieren über den PackageInstaller; Benachrichtigungen |
 
@@ -99,8 +159,33 @@ Erst Pixel 10, dann Handy 2. Jede Zeile mit Datum und Ergebnis eintragen.
 | 13 | Update | App mit `dev`-Version installiert; Ben legt ein Release an (`veroeffentlichen.sh`), dessen Nummer höher ist; in der App „Updates erlauben“, dann „Nach Update suchen“: Stand zeigt „installiere …“, App ist danach die neue Version (Zeile unten in der App), Benachrichtigung „aktualisiert“. Fragt Android nach? Am Xiaomi ebenso | offen (gebaut 16.12.2026). **Vorstufe 17.12.2026:** `dev-17` (Paket `io.github.ben85keilert.multicam`, eigener Schlüssel) an Pixel 10 und Xiaomi installiert, über den Browser (Angabe Ben); alte App mit `praxisebert` ersetzt. Für die Probe braucht es ein Release mit Nummer > 17 |
 | 14 | Optik kalibrieren | `docs/tafeln/tafel_optik.pdf` in 100 % gedruckt (Strich = 100 mm), auf Karton. Im Fenster den Ort wählen (die Optik gilt je Ort, weil der Fokus je Ort gemerkt ist). Fokus „gemerkten Wert nehmen“, Aufnahme `optik`: Tafel 30–40 s langsam vor jeder Kamera bewegen, 0,6–1 m entfernt, in alle Bildecken, dabei kippen. Dann `uv run python -m leitstand.kern.kalibrieren optik <Aufnahme>`: je Handy Brennweite, Fehler unter 0,5 px, Bildfläche über 70 % | offen (gebaut 17.12.2026, nur an künstlichen Daten geprüft). *Ungeprüft:* ob die Tafel so nah bei festem Fokus scharf genug ist |
 | 15 | Lage kalibrieren | `tafel_lage.pdf` und `tafel_boden.pdf` gedruckt, auf Karton. Ort im Fenster gewählt, Kameras stehen wie für die Aufnahme. Aufnahme `lage`: Bodenblatt an drei Stellen im Dreieck je 3 s flach hinlegen (dort, wo beide Kameras es gut sehen, eher 2 m als 4 m entfernt), dann das Lage-Blatt 40 s langsam durch den ganzen Bewegungsraum tragen, Vorderseite zu den Kameras, vom Boden bis über Kopf. Dann `… kalibrieren lage <Aufnahme>`: Fehler im Bild unter 1 px, Bodenblatt an 3 Stellen, Abstand der Kameras gegen das Maßband. Danach eine kurze Aufnahme am selben Ort: Protokoll zeigt „Kalibrierung: Lage aus … zugeordnet“, in ihrem Ordner liegt `calibration/Calib_multicam.toml` | offen (gebaut 17.12.2026, nur an künstlichen Daten geprüft) |
+| 16 | Kopplung und Verschlüsselung | App neu installiert: Bildschirm zeigt den Kopplungscode (4 × 4 Zeichen). Im Leitstand koppeln (Code eingeben): `info`, Einstellen, Aufnahme, Einsammeln gehen. Gegenproben: falscher Code → Leitstand meldet „der Kopplungscode stimmt nicht“; `curl -k https://<IP>:8765/v2/zustand` ohne Kopf → 401 nach etwa ½ s; `curl http://<IP>:8765/v1/info` → keine Antwort; App beenden und neu öffnen → Code und Fingerabdruck gleich, Leitstand muss nicht neu koppeln. Am Xiaomi (Android 14) ebenso: dort ist die TLS-Bibliothek eine andere als am Pixel | offen (gebaut 18.12.2026; auf der JVM geprüft: `ZertifikatTest`, `AgentTest`, Gegenprobe mit Python/OpenSSL). *Ungeprüft am Gerät:* ob Android das von Hand gesetzte Zertifikat und die PKCS12-Datei annimmt; scheitert es, zeigt die App „Fehler beim Start: …“ |
+| 17 | Ruhe nach Zeit und Wecken | Einstellen mit `ruhe_nach_s` = 60, dann nichts tun, Leitstand offen lassen: App zeigt „Ruhe in … s“ herunterzählend, nach 60–70 s Zustand `ruhe`, Vorschau im Leitstand weg (409 `ruhe`), der grüne Kamera-Punkt von Android aus. Dann „Einstellen“: Zustand `eingestellt`, Vorschau wieder da, Aufnahme geht. Ebenso mit Bildschirm aus und nach 10 min Ruhe: ist das Handy noch erreichbar, wie lange dauert die erste Antwort? Ruhe per Befehl (`POST /v2/ruhe`) ebenso. Während einer Aufnahme von 2 min mit `ruhe_nach_s` = 60: keine Ruhe | offen (gebaut 18.12.2026; Ablauf auf der JVM geprüft mit gestellter Uhr, `AgentTest.ruheNachZeit`). *Ungeprüft:* ob das Schließen der Kamera am Gerät Strom spart (Akku-Verlauf über 1 h mit und ohne Ruhe vergleichen) und ob das WLAN ohne Sperre erreichbar bleibt |
+| 18 | Vorschau während der Aufnahme hält den Bildtakt | Je 60 s aufnehmen mit `vorschau_aufnahme_jedes` = 0, 10 und 1, dabei die Vorschau im Leitstand offen. Vergleichen in `aufnahme.json`: Bilder im Video = Zeiten, keine Lücke, größter Abstand = Median (wie Punkt 4). Vorschau im Leitstand bewegt sich während der Aufnahme (bei 10: etwa 3 Bilder/s). Antwort auf „Einstellen“ nennt `vorschau_aufnahme_jedes`, wie es gilt. An beiden Handys; am Xiaomi zuerst, es ist das schwächere | offen (gebaut 18.12.2026, nur übersetzt). *Ungeprüft:* ob ein Bild, das an Rekorder und Leser zugleich geht, den Takt stört (Machbarkeit, Risiken: Vorschau und Aufnahme zugleich); wenn ja, bei 0 bleiben und die Tafel vor der Aufnahme ausrichten |
+| 19 | Weitwinkel über Zoom | `info` nennt `zoom_bereich` (unter 1 = Weitwinkel vorhanden). Einstellen mit `zoom` = kleinster Wert: Vorschau zeigt mehr Raum; Antwort nennt `zoom`; `diagnose.automatik.aktive_kamera` und `diagnose.gesperrt.aktive_kamera` nennen dieselbe Kamera (bleibt sie nach dem Sperren?). 30 s aufnehmen: Bildtakt wie Punkt 4, Bildausschnitt im Video = Vorschau. Fokus: mit „messen“ und mit gemerktem Wert | offen (gebaut 18.12.2026, nur übersetzt). *Ungeprüft:* ob das Weitwinkel die Formate und Bildraten der Hauptkamera hält, ob ein vorgegebener Fokus dort etwas bewirkt (oft Fixfokus) und ob das Handy bei wenig Licht von selbst auf die Hauptkamera zurückschaltet |
+| 20 | Obergrenze der Belichtung | Einstellen mit `belichtung_max_ns` = 5 000 000 bei Zimmerlicht: Antwort nennt `belichtung_ns` ≤ 5 ms, höhere `iso` (und `boost`) als ohne Grenze, `belichtung_max_ns`; `diagnose.gesperrt` zeigt dieselben Werte. Helligkeit der Vorschau etwa wie ohne Grenze; bewegte Tafel im Video schärfer. Dann 2 000 000: ab wann wird das Bild dunkel (ISO am Anschlag)? | offen (gebaut 18.12.2026, nur übersetzt) |
+| 21 | Fortsetzen einer abgebrochenen Übertragung | Aufnahme 2 min, beim Einsammeln das WLAN am Handy kurz aus- und wieder einschalten: Leitstand setzt fort (höchstens vier Anläufe je Datei), Prüfsumme stimmt, Datei auf dem Handy danach gelöscht | offen (gebaut 18.12.2026; auf der JVM geprüft: `AgentTest.dateiAbEinerStelle`, Gegenprobe mit 3 MB) |
+| 22 | Angezeigte Adressen | App zeigt alle Adressen des WLANs untereinander und nach der ersten Anfrage „zuletzt erreicht über …“. Vergleichen mit der Adresse, unter der der Leitstand das Handy führt (am 14.12.2026 zeigte die App eine andere, Punkt 1). Von Hand im Leitstand mit jeder gezeigten Adresse verbinden | offen (gebaut 18.12.2026, nur übersetzt) |
+| 23 | Wärme und Akku im Zustand | `zustand` nennt `akku_temperatur_c` (plausibel, 20–45) und `waerme` (0 im Ruhezustand). Aufnahme 10 min bei 1080p: Verlauf von beiden und vom Akku; steigt `waerme`, hält der Bildtakt dann noch? | offen (gebaut 18.12.2026, nur übersetzt) |
+| 24 | Dauer von Stopp und Dateiliste bei langen Aufnahmen | Aufnahme 5 min und 10 min: Wie lange dauert die Antwort auf „Stopp“, wie lange die Dateiliste direkt danach (die Prüfsummen rechnet der Agent nach dem Stopp von selbst vor; die Liste wartet, bis sie fertig sind)? Reicht die Wartezeit des Leitstands? | offen (gebaut 18.12.2026; das Vorrechnen auf der JVM geprüft, die Dauer am Gerät nicht) |
 
 ## Bekannte Grenzen
+
+- **Protokoll 2 (18.12.2026):** Die Uhr (UDP) ist nicht geschützt (Vertrag). Wer im selben WLAN ist,
+  kann ohne Code nichts aufnehmen, holen oder löschen, aber den Dienst bremsen: Der Server hat
+  8 Fäden, eine Verbindung, die schweigt, hält einen davon bis zu 10 s.
+- Code, Kennung und Zertifikat lassen sich in der App nicht neu würfeln (nur über „Daten löschen“).
+- `vorschau_aufnahme_jedes` gilt höchstens in Höhe der Bildrate (mindestens ein Vorschaubild je
+  Sekunde); sonst liefen nach dem Stopp noch zu viele Bilder der letzten Runde nach. Mehr als
+  10 JPEG je Sekunde macht der Agent nie, auch bei 1.
+- `zoom` geht nur ab Android 11 und nur, wenn die Kamera `zoom_bereich` nennt; sonst gilt 1, und die
+  Antwort sagt das. Formate und Bildraten in `info` sind die der Kamera bei Zoom 1.
+- `belichtung_max_ns` wirkt nur mit `MANUAL_SENSOR` und gemessener Belichtung; sonst steht in
+  `diagnose`, dass es nicht anwendbar war.
+- In der Ruhe ist die WLAN-Sperre frei; die erste Antwort danach kann länger dauern (Prüfliste 17).
+- Eine leere Datei (Aufnahme ohne Bilder) mit `Range: bytes=0-` ergibt 416, wie der Vertrag es
+  sagt; ohne `Range` kommt sie mit 200 und 0 Byte.
+- `akku_temperatur_c` ist die Temperatur des Akkus, nicht die des Kamerasensors.
 
 - `belichtung` = `"fest"` mit vorgegebenen Werten ist nicht gebaut. `fokus` = `"fest"` geht seit
   16.12.2026 (Punkt 11); der Leitstand schickt dann den Wert, den er sich je Gerät gemerkt hat.

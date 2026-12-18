@@ -56,6 +56,69 @@ class ProtokollTest {
     }
 
     @Test
+    fun freiwilligeFelderAbProtokoll2() {
+        // fehlt ein Feld, gilt die Vorgabe des Vertrags
+        val ohne = Protokoll.einstellenLesen(json("einstellen.json"))
+        assertEquals(1.0, ohne.zoom, 0.0)
+        assertEquals(null, ohne.belichtungMaxNs)
+        assertEquals(640, ohne.vorschauBreite)
+        assertEquals(0, ohne.vorschauAufnahmeJedes)
+        assertEquals(900, ohne.ruheNachS)
+
+        val alles = Protokoll.einstellenLesen(json("einstellen_alles.json"))
+        assertEquals(0.5, alles.zoom, 0.0)
+        assertEquals(5_000_000L, alles.belichtungMaxNs)
+        assertEquals(960, alles.vorschauBreite)
+        assertEquals(10, alles.vorschauAufnahmeJedes)
+        assertEquals(900, alles.ruheNachS)
+        assertEquals(0.33, alles.fokusDioptrien!!, 1e-9)
+
+        val falsch = listOf<Pair<String, Any>>(
+            "zoom" to 0, "zoom" to -1.5, "zoom" to "weit",
+            "belichtung_max_ns" to 0, "belichtung_max_ns" to 1.5,
+            "vorschau_breite" to 159, "vorschau_breite" to 3841,
+            "vorschau_aufnahme_jedes" to -1, "ruhe_nach_s" to -1, "ruhe_nach_s" to "nie")
+        for ((feld, wert) in falsch) {
+            assertThrows("$feld=$wert", Protokoll.Fehler::class.java) {
+                Protokoll.einstellenLesen(json("einstellen_alles.json").put(feld, wert))
+            }
+        }
+        // die Ränder gelten
+        Protokoll.einstellenLesen(json("einstellen_alles.json").put("vorschau_breite", 160).put("ruhe_nach_s", 0)
+            .put("vorschau_aufnahme_jedes", 0).put("zoom", 1))
+    }
+
+    @Test
+    fun kopplungWieImBeispiel() {
+        val k = json("kopplung.json")
+        val code = k.getString("code")
+        val fingerabdruck = k.getString("fingerabdruck")
+        assertEquals(code, Protokoll.codeNormal(k.getString("code_angezeigt")))
+        assertEquals(code, Protokoll.codeNormal(" " + k.getString("code_angezeigt").lowercase() + "\n"))
+        assertEquals(k.getString("code_angezeigt"), Protokoll.codeAnzeige(code))
+        assertEquals(k.getString("schluessel_leitgeraet"), Protokoll.schluesselLeitgeraet(code, fingerabdruck))
+        assertEquals(k.getString("beweis_agent"), Protokoll.beweisAgent(code, fingerabdruck))
+        // so, wie ihn jemand abtippt, kommt dasselbe heraus
+        assertEquals(k.getString("schluessel_leitgeraet"),
+            Protokoll.schluesselLeitgeraet(k.getString("code_angezeigt").lowercase(), fingerabdruck))
+        assertEquals(k.getString("kopf"), "Authorization: Multicam " + Protokoll.schluesselLeitgeraet(code, fingerabdruck))
+        assertEquals(k.getString("beweis_agent"), json("kopplung_antwort.json").getString("beweis"))
+    }
+
+    @Test
+    fun codeWirdAusDen32ZeichenGewuerfelt() {
+        val codes = (1..50).map { Protokoll.codeWuerfeln() }
+        for (c in codes) {
+            assertEquals(16, c.length)
+            assertTrue(c, c.all { it in Protokoll.CODE_ZEICHEN })
+            assertEquals(c, Protokoll.codeNormal(Protokoll.codeAnzeige(c)))
+        }
+        assertEquals(32, Protokoll.CODE_ZEICHEN.toSet().size)
+        assertTrue("ohne I, O, 0, 1", "IO01".none { it in Protokoll.CODE_ZEICHEN })
+        assertEquals("jeder Wurf anders", 50, codes.toSet().size)
+    }
+
+    @Test
     fun zeitenWieImBeispiel() {
         val text = File(beispiele, "zeiten.csv").readText()
         assertEquals(text, Protokoll.zeitenCsv(listOf(123456789000L, 123490122333L, 123523455666L)))
@@ -71,12 +134,24 @@ class ProtokollTest {
 
     @Test
     fun infoHatDieFelderDesBeispiels() {
+        val geraet = Protokoll.GeraetInfo("Pixel 10", "Google", "Pixel 10", 16, "b3f1c2d4e5a60718", "dev-25")
         val info = Protokoll.info(
-            Protokoll.GeraetInfo("Pixel 10", "Google", "Pixel 10", 16),
+            geraet,
             listOf(Protokoll.KameraInfo("0", "hinten", "FULL", "REALTIME", true, true,
-                listOf(Protokoll.Format(1920, 1080, listOf(30, 60))), "APPROXIMATE", 10.0)),
+                listOf(Protokoll.Format(1920, 1080, listOf(30, 60))), "APPROXIMATE", 10.0, Pair(0.5, 8.0))),
             8766, "bereit")
         gleicherAufbau(json("info.json"), info, "info")
+        assertEquals(2, info.getInt("protokoll"))
+        assertEquals(json("info.json").getInt("protokoll"), info.getInt("protokoll"))
+        assertEquals("b3f1c2d4e5a60718", info.getJSONObject("geraet").getString("kennung"))
+        assertEquals("dev-25", info.getJSONObject("geraet").getString("app"))
+        val bereich = info.getJSONArray("kameras").getJSONObject(0).getJSONArray("zoom_bereich")
+        assertEquals(0.5, bereich.getDouble(0), 0.0)
+        assertEquals(8.0, bereich.getDouble(1), 0.0)
+        // nennt die Kamera keinen Bereich, fehlt das Feld (dann geht nur Zoom 1)
+        val ohne = Protokoll.info(geraet, listOf(Protokoll.KameraInfo("0", "hinten", "FULL", "REALTIME", true, true,
+            listOf(Protokoll.Format(1920, 1080, listOf(30))))), 8766, "bereit")
+        assertTrue(!ohne.getJSONArray("kameras").getJSONObject(0).has("zoom_bereich"))
     }
 
     companion object {

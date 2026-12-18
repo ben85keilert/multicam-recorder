@@ -14,12 +14,24 @@ class Ablage(val ordner: File) {
 
     fun datei(name: String): File = File(ordner, Protokoll.dateinamePruefen(name))
 
-    @Synchronized
-    fun pruefsumme(datei: File): String {
-        val merk = pruefsummen[datei.name]
-        if (merk != null && merk.groesse == datei.length() && merk.geaendert == datei.lastModified()) {
-            return merk.sha256
-        }
+    /** Je Datei eine Sperre: Zwei Fäden rechnen dieselbe Datei nicht doppelt, verschiedene nebeneinander. */
+    private val sperren = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+    private fun gemerkt(datei: File): String? = synchronized(this) {
+        pruefsummen[datei.name]?.takeIf { it.groesse == datei.length() && it.geaendert == datei.lastModified() }?.sha256
+    }
+
+    /** Wahr, wenn die Prüfsumme dieser Datei schon gerechnet ist (für die Prüfung des Vorrechnens). */
+    fun hatPruefsumme(datei: File): Boolean = gemerkt(datei) != null
+
+    /**
+     * SHA-256 der Datei, einmal gerechnet und gemerkt. Gerechnet wird außerhalb der Sperre der
+     * Ablage, damit Löschen und andere Dateien nicht so lange warten, wie eine große Datei braucht.
+     */
+    fun pruefsumme(datei: File): String = synchronized(sperren.getOrPut(datei.name) { Any() }) {
+        gemerkt(datei)?.let { return it }
+        val groesse = datei.length()
+        val geaendert = datei.lastModified()
         val md = MessageDigest.getInstance("SHA-256")
         datei.inputStream().use { ein ->
             val puffer = ByteArray(1 shl 16)
@@ -30,8 +42,8 @@ class Ablage(val ordner: File) {
             }
         }
         val hex = md.digest().joinToString("") { "%02x".format(it) }
-        pruefsummen[datei.name] = Merk(datei.length(), datei.lastModified(), hex)
-        return hex
+        synchronized(this) { pruefsummen[datei.name] = Merk(groesse, geaendert, hex) }
+        hex
     }
 
     /** Fertige Dateien; die Dateien der laufenden Aufnahme `ausser` fehlen in der Liste. */

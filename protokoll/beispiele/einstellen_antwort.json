@@ -1,3 +1,4 @@
 {"ok": true, "einstellung": {"kamera": "0", "breite": 1920, "hoehe": 1080, "bildrate": 30, "bitrate": 20000000,
  "fokus": "fest", "fokus_dioptrien": 0.45, "belichtung": "fest", "belichtung_ns": 8000000, "iso": 400,
- "stabilisierung": "aus", "ton": "aus", "boost": 100, "diagnose": {}}}
+ "stabilisierung": "aus", "ton": "aus", "boost": 100, "zoom": 1.0, "vorschau_aufnahme_jedes": 0,
+ "ruhe_nach_s": 900, "diagnose": {}}}

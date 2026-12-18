@@ -12,7 +12,11 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from PySide6.QtCore import Qt  # noqa: E402
 
+from leitstand.kern import protokoll  # noqa: E402
+from leitstand.kern.attrappe import Attrappe  # noqa: E402
 from leitstand.kern.geraete import AgentKamera  # noqa: E402
+from leitstand.kern.kopplung import Kopplungen  # noqa: E402
+from leitstand.kern.suche import Fund  # noqa: E402
 from leitstand.kern.webcam import TestbildQuelle, WebcamKamera  # noqa: E402
 from leitstand.oberflaeche.fenster import Fenster, _senden, _Signale, einstellung_text  # noqa: E402
 
@@ -45,7 +49,12 @@ def test_aufnahme_ueber_die_knoepfe(tmp_path, attrappe):
         assert f.tafel.item(0, 0).checkState() == Qt.Checked and "erst nach der Aufnahme" in (
             f.protokoll.toPlainText())
         assert warten(lambda: f.stand.text().startswith("● Aufnahme läuft"), 2)
-        time.sleep(3.0)
+        # Vorschau läuft während der Aufnahme weiter (jedes 10. Bild); die Attrappe zählt die Bilder ins Bild
+        vorher = attrappe.anfragen.count("GET /v2/vorschau.jpg")
+        warten(lambda: False, 3.0)
+        assert attrappe.zustand == "aufnahme" and attrappe.anfragen.count("GET /v2/vorschau.jpg") - vorher >= 4
+        assert attrappe.letztes_einstellen["vorschau_aufnahme_jedes"] == 10
+        assert attrappe.letztes_einstellen["vorschau_breite"] == 960
         f.k_stopp.click()
         staende = set()     # die Zeile über dem Protokoll sagt, was gerade gerechnet wird
         assert warten(lambda: staende.add(f.stand.text()) or "Fertig" in f.protokoll.toPlainText(), 30), (
@@ -65,7 +74,7 @@ def test_aufnahme_ueber_die_knoepfe(tmp_path, attrappe):
         assert [zeilen[i - 1] for i, z in enumerate(zeilen) if z in koepfe[1:]] == ["", ""]
         assert "{'" not in f.protokoll.toPlainText()                  # keine rohe Antwort des Geräts
         assert any(z.endswith("  Attrappe: 640×480, 30 Bilder/s, Fokus fest 0.5, Belichtung fest 8 ms, "
-                              "ISO 400") for z in zeilen), zeilen
+                              "ISO 400, Vorschau in der Aufnahme: jedes 10. Bild") for z in zeilen), zeilen
     finally:
         f.close()
         app.processEvents()
@@ -162,7 +171,8 @@ class _Quelle(TestbildQuelle):
 
 
 def test_abgewaehlte_kamera_ist_aus(tmp_path, attrappe):
-    """Haken weg: kein Bild, keine Anfragen; die Webcam ist freigegeben und braucht danach „Einstellen“."""
+    """Haken weg: kein Bild, keine Anfragen; die Webcam ist freigegeben, das Handy in der Ruhe;
+    beide brauchen danach „Einstellen“."""
     app = QApplication.instance() or QApplication([])
     f = Fenster(ziel=tmp_path / "ablage", suchen=False)
     quelle = _Quelle()
@@ -191,6 +201,7 @@ def test_abgewaehlte_kamera_ist_aus(tmp_path, attrappe):
 
         f.tafel.item(0, 0).setCheckState(Qt.Unchecked)                # Handy aus
         assert not bild(handy) and f.tafel.item(0, 3).text() == "aus"
+        assert warten(lambda: attrappe.zustand == "ruhe", 5)          # das Handy schließt seine Kamera
         warten(lambda: False, 1.2)                                    # Anfragen, die unterwegs waren
         bisher = len(gefragt)
         warten(lambda: False, 2.5)
@@ -198,14 +209,16 @@ def test_abgewaehlte_kamera_ist_aus(tmp_path, attrappe):
 
         f.tafel.item(0, 0).setCheckState(Qt.Checked)                  # beide wieder an
         f.tafel.item(1, 0).setCheckState(Qt.Checked)
-        assert "eingestellt" in f.tafel.item(0, 3).text() and f.tafel.item(1, 3).text() == "nicht eingestellt"
-        assert warten(lambda: bild(handy), 5) and not bild("webcam:t")
-        f.k_start.click()                                             # Webcam ist noch zu
-        assert "Testbild war ausgeschaltet: erst „Einstellen“" in f.protokoll.toPlainText()
+        assert f.tafel.item(0, 3).text() == f.tafel.item(1, 3).text() == "nicht eingestellt"
+        warten(lambda: False, 1.0)
+        assert len(gefragt) == bisher and not bild(handy) and not bild("webcam:t")   # beide Kameras sind zu
+        f.k_start.click()
+        assert "Attrappe, Testbild war ausgeschaltet: erst „Einstellen“" in f.protokoll.toPlainText()
         assert not f.laeuft and f._beschaeftigt == 0
         f.k_einstellen.click()
         assert warten(lambda: f._beschaeftigt == 0 and "eingestellt, " in f.tafel.item(1, 3).text())
-        assert warten(lambda: bild("webcam:t"), 5) and quelle.offen
+        assert attrappe.zustand == "eingestellt"
+        assert warten(lambda: bild("webcam:t") and bild(handy), 5) and quelle.offen
         f.k_start.click()
         assert warten(lambda: f.laeuft)
         f.k_stopp.click()
@@ -253,3 +266,130 @@ def test_einstellung_in_einer_zeile(beispiele):
     assert einstellung_text({"breite": 1280, "hoehe": 720, "bildrate": 29.412, "bildrate_gewuenscht": 30,
                              "fokus": "messen_dann_fest", "boost": 288}) == (
         "1280×720, 29.412 Bilder/s (gewünscht 30), Fokus messen_dann_fest, Boost 288")
+
+
+def test_koppeln_ueber_den_knopf(tmp_path):
+    """Ein Handy, das der Leitstand nicht kennt: wartet auf „Koppeln …“; falscher Code, dann der richtige."""
+    app = QApplication.instance() or QApplication([])
+    neu = Attrappe(tmp_path / "neu", name="Neu").starten()
+    f = Fenster(ziel=tmp_path / "ablage", suchen=False)
+    try:
+        assert not f.k_koppeln.isEnabled()
+        f._fund_aufnehmen(Fund("Neu", "127.0.0.1", neu.http_port, neu.udp_port, "2", neu.kennung))
+        assert warten(lambda: f.k_koppeln.text() == "Koppeln … (1)") and f.k_koppeln.isEnabled()
+        assert f.tafel.rowCount() == 0 and "noch nicht gekoppelt" in f.protokoll.toPlainText()
+        gefragt = []
+        f.code_erfragen = lambda name: gefragt.append(name) or "ABCDEFGHJKLMNPQR"
+        f.k_koppeln.click()
+        assert warten(lambda: "Kopplungscode stimmt nicht" in f.protokoll.toPlainText())
+        assert f.tafel.rowCount() == 0 and f.k_koppeln.isEnabled() and gefragt == ["Neu"]
+        f.code_erfragen = lambda name: protokoll.code_anzeige(neu.code)
+        f.k_koppeln.click()
+        assert warten(lambda: f.tafel.rowCount() == 1)
+        assert f.k_koppeln.text() == "Koppeln …" and not f.k_koppeln.isEnabled()
+        assert Kopplungen().holen(neu.kennung)["code"] == neu.code
+        # dasselbe Handy noch einmal gefunden, unter anderem Namen der Adresse: keine zweite Zeile, neue Adresse
+        f._fund_aufnehmen(Fund("Neu", "localhost", neu.http_port, neu.udp_port, "2", neu.kennung))
+        assert f.tafel.rowCount() == 1 and f.tafel.item(0, 2).text() == f"localhost:{neu.http_port}"
+        assert "neue Adresse" in f.protokoll.toPlainText()
+        f._zustand_holen()                                            # geht auch über die neue Adresse
+        assert warten(lambda: f.tafel.item(0, 4).text() == "100%, 30 °C", 5), f.tafel.item(0, 4).text()
+    finally:
+        f.close()
+        app.processEvents()
+        neu.beenden()
+
+
+def test_alte_app_wird_als_ungesichert_gemeldet(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    alt = Attrappe(tmp_path / "alt", name="Alt", nummer=1).starten()
+    f = Fenster(ziel=tmp_path / "ablage", suchen=False)
+    try:
+        f._fund_aufnehmen(Fund("Alt", "127.0.0.1", alt.http_port, alt.udp_port, "1"))
+        assert warten(lambda: f.tafel.rowCount() == 1)
+        assert "spricht noch Protokoll 1: Verbindung unverschlüsselt" in f.protokoll.toPlainText()
+        wahl = f.tafel.cellWidget(0, 1)                               # vorn und hinten gehen auch mit der alten App
+        assert [wahl.itemText(i) for i in range(wahl.count())] == ["hinten", "vorn"]
+        f._fund_aufnehmen(Fund("Zukunft", "127.0.0.1", 1, None, "3"))
+        assert "Zukunft: Protokoll 3, der Leitstand kann 1 und 2" in f.protokoll.toPlainText()
+    finally:
+        f.close()
+        app.processEvents()
+        alt.beenden()
+
+
+def test_grossbild_fuehrt_die_tafel_waehrend_der_aufnahme(tmp_path, attrappe):
+    """Klick aufs Vorschaubild: großes Bild mit erkannter Tafel und Abdeckung, auch während der Aufnahme."""
+    from test_sicherheit import tafel_im_bild
+
+    app = QApplication.instance() or QApplication([])
+    f = Fenster(ziel=tmp_path / "ablage", suchen=False)
+    handy = "agent:127.0.0.1:%d" % attrappe.http_port
+    try:
+        f.kamera_hinzufuegen(AgentKamera("127.0.0.1", attrappe.http_port), "lokal")
+        f.aufloesung.setCurrentIndex(2)
+        f.belichtung.setCurrentIndex(1)                               # kurz, für die bewegte Tafel
+        f.k_einstellen.click()
+        assert warten(lambda: f._beschaeftigt == 0 and "eingestellt" in f.tafel.item(0, 3).text())
+        assert attrappe.letztes_einstellen["belichtung_max_ns"] == 5_000_000
+        attrappe.vorschau_bild = tafel_im_bild(mitte=(0.25, 0.5))
+        f.vorschauen[handy].geklickt.emit()
+        gross = f._gross[handy]
+        assert gross.isVisible() and gross.spiegeln.isChecked()
+        assert warten(lambda: gross.abdeckung.bilder >= 1, 5)
+        assert gross.text.text().startswith("Tafel erkannt, 24 Ecken  ·  abgedeckt ")
+        links = gross.abdeckung.raster.copy()
+        assert links[:, :2].any() and not links[:, 2:].any() and not gross.bild.pixmap().isNull()
+        f.k_start.click()
+        assert warten(lambda: f.laeuft and attrappe.zustand == "aufnahme")
+        attrappe.vorschau_bild = tafel_im_bild(mitte=(0.75, 0.5))     # die Tafel wandert nach rechts
+        assert warten(lambda: gross.abdeckung.raster[:, 2:].any(), 5)
+        assert attrappe.zustand == "aufnahme" and gross.abdeckung.anteil > links.mean()
+        attrappe.vorschau_bild[:] = 120                               # Tafel weg
+        assert warten(lambda: gross.text.text().startswith("Tafel nicht erkannt"), 5)
+        gross.zuruecksetzen()
+        assert gross.abdeckung.bilder == 0
+        gross.hilfe.setChecked(False)                                 # nur das Bild
+        assert warten(lambda: gross.text.text() == "", 5)
+        f.k_stopp.click()
+        assert warten(lambda: "Fertig" in f.protokoll.toPlainText(), 30), f.protokoll.toPlainText()
+    finally:
+        f.close()
+        app.processEvents()
+
+
+def test_ruhe_und_objektiv_im_fenster(tmp_path, attrappe):
+    """Das Handy geht nach der eingestellten Zeit in die Ruhe: Das Fenster zeigt es und verlangt
+    „Einstellen“. Ein anderes Objektiv ebenso."""
+    app = QApplication.instance() or QApplication([])
+    f = Fenster(ziel=tmp_path / "ablage", suchen=False)
+    try:
+        f.kamera_hinzufuegen(AgentKamera("127.0.0.1", attrappe.http_port), "lokal")
+        wahl = f.tafel.cellWidget(0, 1)
+        assert [wahl.itemText(i) for i in range(wahl.count())] == [
+            "hinten", "hinten weit (0.5×)", "vorn", "vorn weit (0.5×)"]
+        f.aufloesung.setCurrentIndex(2)
+        f.ruhe.setCurrentIndex(0)                                     # nach 5 min
+        f.bitrate.setCurrentIndex(1)
+        f.vorschau_an.setChecked(False)
+        f.k_einstellen.click()
+        assert warten(lambda: f._beschaeftigt == 0 and "eingestellt" in f.tafel.item(0, 3).text())
+        gesendet = attrappe.letztes_einstellen
+        assert (gesendet["ruhe_nach_s"], gesendet["bitrate"], gesendet["vorschau_aufnahme_jedes"]) == (
+            300, 10_000_000, 0)
+        attrappe.letzter_befehl -= 301                                # fünf Minuten später
+        f._zustand_holen()
+        assert warten(lambda: f.tafel.item(0, 3).text() == "Ruhe", 5)
+        assert "in der Ruhe, Kamera geschlossen: vor dem Start „Einstellen“" in f.protokoll.toPlainText()
+        f.k_start.click()
+        assert "Attrappe war ausgeschaltet: erst „Einstellen“" in f.protokoll.toPlainText() and not f.laeuft
+        wahl.setCurrentIndex(1)                                       # Weitwinkel
+        wahl.activated.emit(1)
+        assert f.tafel.item(0, 3).text() == "nicht eingestellt"
+        f.k_einstellen.click()
+        assert warten(lambda: f._beschaeftigt == 0 and "eingestellt, " in f.tafel.item(0, 3).text())
+        assert attrappe.zustand == "eingestellt" and attrappe.einstellung["zoom"] == 0.5
+        assert "Zoom 0.5×" in f.protokoll.toPlainText()
+    finally:
+        f.close()
+        app.processEvents()

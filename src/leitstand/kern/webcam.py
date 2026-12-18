@@ -260,7 +260,11 @@ class WebcamKamera(Kamera):
             self._lauf.join(timeout=3)
             self._lauf = None
 
+    def vorschau_in_aufnahme(self) -> bool:
+        return True
+
     def einstellen(self, e: Einstellung) -> dict:
+        self._vorschau_breite = max(160, min(e.vorschau_breite, e.breite))
         self._lesen_halten()
         self.quelle.schliessen()
         ist = self.quelle.oeffnen(e.breite, e.hoehe, e.bildrate)
@@ -347,7 +351,8 @@ class WebcamKamera(Kamera):
         if bild is None:
             return None
         h, b = bild.shape[:2]
-        klein = cv2.resize(bild, (320, max(1, int(320 * h / b))))
+        breite = min(b, getattr(self, "_vorschau_breite", 320))
+        klein = cv2.resize(bild, (breite, max(1, int(breite * h / b))))
         ok, daten = cv2.imencode(".jpg", klein, [cv2.IMWRITE_JPEG_QUALITY, 70])
         return daten.tobytes() if ok else None
 

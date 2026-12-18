@@ -1,1 +1,2 @@
-{"zustand": "aufnahme", "aufnahme_id": "2026-12-14_153000", "bilder": 912, "akku": 0.81, "fehler": null}
+{"zustand": "aufnahme", "aufnahme_id": "2026-12-14_153000", "bilder": 912, "akku": 0.81, "fehler": null,
+ "akku_temperatur_c": 31.5, "waerme": 0, "ruhe_in_s": null}

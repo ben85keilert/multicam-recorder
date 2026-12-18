@@ -63,7 +63,7 @@ def test_fokus_je_ort(tmp_path, attrappe):
 def test_aufnahme_am_ort_bekommt_die_lage(tmp_path, attrappe):
     """Einsammeln ordnet die letzte Lage des Orts zu; die Handys stehen dabei in anderer Reihenfolge."""
     zweite = Attrappe(tmp_path / "geraet2", name="Attrappe 2", versatz_s=-3.0).starten()
-    kameras = [AgentKamera("127.0.0.1", zweite.http_port), AgentKamera("127.0.0.1", attrappe.http_port)]
+    kameras = [AgentKamera("127.0.0.1", zweite.http_port, code=zweite.code), AgentKamera("127.0.0.1", attrappe.http_port)]
     optik = {"breite": 320, "hoehe": 240, "matrix": [[300.0, 0, 160.0], [0, 300.0, 120.0], [0, 0, 1]],
              "verzeichnung": [0.0, 0.0, 0.0, 0.0], "fehler_px": 0.3, "bilder": 30, "abdeckung": 0.9,
              "abstand_m": [0.6, 1.0]}

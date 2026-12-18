@@ -18,11 +18,12 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/** Ein Bildschirm: Name, Adresse für den Leitstand, Zustand, kleine Vorschau, Dienst an/aus. */
+/** Ein Bildschirm: Name, Kopplungscode und Adressen für den Leitstand, Zustand, kleine Vorschau, Dienst an/aus. */
 class MainActivity : Activity() {
 
     private lateinit var status: TextView
     private lateinit var adresse: TextView
+    private lateinit var code: TextView
     private lateinit var vorschau: ImageView
     private lateinit var knopf: Button
     private lateinit var update: TextView
@@ -48,14 +49,26 @@ class MainActivity : Activity() {
                     .putString("name", name.text.toString().trim().ifEmpty { null }).apply()
             }
         }
-        adresse = TextView(this).apply { textSize = 22f; gravity = Gravity.CENTER }
+        val codeTitel = TextView(this).apply {
+            textSize = 14f; gravity = Gravity.CENTER
+            text = "Kopplungscode für den Leitstand"
+        }
+        code = TextView(this).apply {
+            textSize = 28f; gravity = Gravity.CENTER
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextIsSelectable(false)
+        }
+        adresse = TextView(this).apply { textSize = 20f; gravity = Gravity.CENTER }
         status = TextView(this).apply { textSize = 16f }
         vorschau = ImageView(this).apply { adjustViewBounds = true }
         knopf = Button(this).apply { setOnClickListener { umschalten() } }
         update = TextView(this).apply { textSize = 14f }
         updateKnopf = Button(this).apply { setOnClickListener { updateSuchen() } }
-        listOf(name, merken, adresse, status, knopf, vorschau, update, updateKnopf).forEach { spalte.addView(it) }
-        setContentView(spalte)
+        listOf(name, merken, codeTitel, code, adresse, status, knopf, vorschau, update, updateKnopf)
+            .forEach { spalte.addView(it) }
+        // Auf kleinen Schirmen passt nicht alles untereinander
+        setContentView(android.widget.ScrollView(this).apply { addView(spalte) })
+        code.text = Protokoll.codeAnzeige(AgentDienst.code(this))
         // Nur beim frischen Öffnen von selbst starten, nicht bei jeder Rückkehr in die App: Sonst lief der
         // Agent nach „Agent beenden“ wieder an, sobald die App erneut im Vordergrund war.
         if (savedInstanceState == null) {
@@ -133,8 +146,12 @@ class MainActivity : Activity() {
         override fun run() {
             if (schliessenFallsBeendet()) return
             val d = AgentDienst.laufend
-            val ip = AgentDienst.adresse(this@MainActivity)
-            adresse.text = if (ip != null) "$ip:${Protokoll.HTTP_PORT}" else "kein Netz"
+            val alle = AgentDienst.adressen(this@MainActivity)
+            adresse.text = buildString {
+                if (alle.isEmpty()) append("kein Netz")
+                else append(alle.joinToString("\n") { "$it:${Protokoll.HTTP_PORT}" })
+                d?.zuletztUeber?.let { append("\nzuletzt erreicht über ").append(it).append(':').append(Protokoll.HTTP_PORT) }
+            }
             knopf.text = if (d != null) "Agent beenden" else "Agent starten"
             if (d == null) {
                 status.text = "Agent aus."
@@ -144,13 +161,16 @@ class MainActivity : Activity() {
                     d.startFehler?.let { append("Fehler beim Start: ").append(it).append('\n') }
                     if (z != null) {
                         append("Zustand: ").append(z.optString("zustand"))
+                        if (z.optString("zustand") == "ruhe") append(" (Kamera zu; „Einstellen“ im Leitstand weckt sie)")
                         append("   Bilder: ").append(z.optInt("bilder"))
+                        if (!z.isNull("ruhe_in_s")) append("\nRuhe in ").append(z.optInt("ruhe_in_s")).append(" s")
                         if (!z.isNull("aufnahme_id")) append("\nAufnahme: ").append(z.optString("aufnahme_id"))
                         if (!z.isNull("fehler")) append("\nFehler: ").append(z.optString("fehler"))
                     }
                 }
                 val jpeg = runCatching { d.kamera.vorschauJpeg() }.getOrNull()
                 if (jpeg != null) vorschau.setImageBitmap(BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size))
+                else if (z?.optString("zustand") in setOf("ruhe", "bereit")) vorschau.setImageDrawable(null)
             }
             update.text = "App ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}). Update: ${Selbstaktualisierung.stand}"
             updateKnopf.text = if (Selbstaktualisierung.darfInstallieren(this@MainActivity))
