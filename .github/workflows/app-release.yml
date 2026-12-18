@@ -1,0 +1,124 @@
+# Baut die Android-App, sobald ein Tag v<Version> auf GitHub ankommt, signiert sie mit dem eigenen
+# Schlüssel und legt das Release an, das die Handys von selbst holen (android/README.md,
+# „Aktualisieren“). Den Tag setzt android/veroeffentlichen.sh.
+#
+# Von Hand gestartet („Run workflow“) ist es eine Probe: bauen, signieren, prüfen, kein Release.
+#
+# Secrets des Repos (einmal gesetzt, Befehle in android/README.md):
+#   MULTICAM_KEYSTORE_B64  ~/.android/multicam-agent.jks, base64
+#   MULTICAM_PROPERTIES    ~/.android/multicam-agent.properties ohne die Zeile storeFile
+#
+# Fremde Actions sind auf einen Commit festgelegt, nicht auf einen Tag: Dieser Lauf hat den
+# Schlüssel in der Hand, mit dem die Handys Updates annehmen.
+name: App-Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04     # bringt das Android-SDK mit (Plattform 36), actions/runner-images
+    timeout-minutes: 30
+    permissions:
+      contents: write         # Release anlegen
+    env:
+      # SHA-256 des Zertifikats von ~/.android/multicam-agent.jks (apksigner verify --print-certs).
+      # Fehlt der Schlüssel, signiert Gradle still mit dem Debug-Schlüssel; daran fiele es hier auf.
+      ZERTIFIKAT: c2446bc307a5daafb332764ee23da59a3d02315036aef9dcd6ee0267e6c021be
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          fetch-depth: 0            # Versionsnummer = Zahl der Commits
+          persist-credentials: false
+
+      - name: Version und Stand prüfen
+        run: |
+          set -eu
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version=${GITHUB_REF_NAME#v}
+            echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || {
+              echo "::error::Tag $GITHUB_REF_NAME: erwartet v0.2.0"; exit 1; }
+            git merge-base --is-ancestor HEAD origin/main || {
+              echo "::error::Der Tag liegt nicht auf main"; exit 1; }
+            echo "RELEASE=ja" >> "$GITHUB_ENV"
+          else
+            [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Probe nur von main"; exit 1; }
+            version="probe-$(git rev-list --count HEAD)"
+            echo "RELEASE=nein" >> "$GITHUB_ENV"
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "Version $version, version_code $(git rev-list --count HEAD)"
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880   # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Schlüssel ablegen
+        env:
+          KEYSTORE_B64: ${{ secrets.MULTICAM_KEYSTORE_B64 }}
+          PROPERTIES: ${{ secrets.MULTICAM_PROPERTIES }}
+        run: |
+          set -eu
+          [ -n "$KEYSTORE_B64" ] && [ -n "$PROPERTIES" ] || {
+            echo "::error::Secrets MULTICAM_KEYSTORE_B64 und MULTICAM_PROPERTIES fehlen"; exit 1; }
+          umask 077
+          mkdir -p "$HOME/.android"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$HOME/.android/multicam-agent.jks"
+          {
+            printf '%s\n' "$PROPERTIES" | grep -v '^storeFile'
+            printf 'storeFile=%s\n' "$HOME/.android/multicam-agent.jks"
+          } > "$HOME/.android/multicam-agent.properties"
+
+      - name: Prüfen und bauen
+        working-directory: android
+        run: ./gradlew --no-daemon testDebugUnitTest assembleRelease -PagentVersion="$VERSION"
+
+      - name: Signatur prüfen, Angaben fürs Update schreiben
+        working-directory: android
+        run: |
+          set -eu
+          ziel=build/release
+          mkdir -p "$ziel"
+          cp app/build/outputs/apk/release/app-release.apk "$ziel/multicam-agent.apk"
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          ist=$("$apksigner" verify --print-certs "$ziel/multicam-agent.apk" \
+                | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          [ "$ist" = "$ZERTIFIKAT" ] || {
+            echo "::error::Signiert mit $ist, erwartet $ZERTIFIKAT: Die Handys nähmen dieses Update nicht an"
+            exit 1; }
+          code=$(git rev-list --count HEAD)
+          sha=$(sha256sum "$ziel/multicam-agent.apk" | cut -d' ' -f1)
+          printf '{"version_code": %s, "version_name": "%s", "sha256": "%s"}\n' "$code" "$VERSION" "$sha" \
+            > "$ziel/aktualisierung.json"
+          cat "$ziel/aktualisierung.json"
+          vorher=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)
+          if [ -n "$vorher" ]; then bereich="$vorher..HEAD"; else bereich=HEAD; fi
+          git log --format='- %s' "$bereich" -- . ../protokoll > "$ziel/notizen.md"
+
+      - name: Schlüssel entfernen
+        if: always()
+        run: rm -f "$HOME/.android/multicam-agent.jks" "$HOME/.android/multicam-agent.properties"
+
+      - name: Release anlegen
+        if: env.RELEASE == 'ja'
+        working-directory: android
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME gibt es schon (vom Rechner angelegt): nichts zu tun"
+            exit 0
+          fi
+          gh release create "$GITHUB_REF_NAME" build/release/multicam-agent.apk build/release/aktualisierung.json \
+            --verify-tag --title "Multicam-Agent $VERSION" --notes-file build/release/notizen.md
