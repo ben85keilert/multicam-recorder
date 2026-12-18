@@ -94,8 +94,27 @@ Ruhe abgewiesen („erst einstellen“), Einstellen weckt.
 Die App holt neue Versionen selbst aus den Releases dieses Repos auf GitHub (Ben, 16.12.2026).
 
 - **Veröffentlichen (Ben):** `android/veroeffentlichen.sh 0.2.0` — nur von gepushtem `main`;
-  prüft auf der JVM, baut, legt Tag `v0.2.0` und das Release mit `multicam-agent.apk` und
-  `aktualisierung.json` (`version_code`, `version_name`, `sha256`) an.
+  prüft auf der JVM und setzt den Tag `v0.2.0`. Den Rest macht GitHub
+  (`.github/workflows/app-release.yml`): prüfen, bauen, signieren, Release mit
+  `multicam-agent.apk` und `aktualisierung.json` (`version_code`, `version_name`, `sha256`)
+  anlegen; rund zweieinhalb Minuten. Zusehen: `gh run watch`. Mit `--lokal` baut und
+  veröffentlicht das Skript wie früher vom Rechner. Ein Push ohne Tag baut nichts: Sonst käme
+  jeder Zwischenstand auf die Handys.
+- **Bau auf GitHub (Ben, 18.12.2026):** Der Lauf signiert mit dem eigenen Schlüssel, der dafür
+  als Secrets im Repo liegt, und bricht ab, wenn die fertige APK nicht dessen Zertifikat trägt
+  (SHA-256 `c2446bc3…c021be`, steht im Workflow). Fremde Actions sind auf einen Commit festgelegt
+  (`actions/checkout` v7.0.1, `actions/setup-java` v6.3.0; nachgesehen am 18.12.2026 mit
+  `gh api repos/<action>/releases/latest`). Von Hand gestartet (`gh workflow run app-release.yml`)
+  ist es eine Probe ohne Release. Secrets neu setzen, etwa nach einem neuen Schlüssel:
+
+  ```bash
+  base64 -w0 ~/.android/multicam-agent.jks | gh secret set MULTICAM_KEYSTORE_B64
+  grep -v '^storeFile' ~/.android/multicam-agent.properties | gh secret set MULTICAM_PROPERTIES
+  ```
+
+  Probe am 18.12.2026 (Lauf 50351969470): Prüfungen, Bau und Signatur grün, Zertifikat wie
+  erwartet. **Ein echtes Release ist noch nicht gelaufen**; der letzte Schritt (Release anlegen)
+  ist also ungeprüft.
 - **Suchen:** 30 s nach dem Start des Agenten und dann alle 6 Stunden, dazu der Knopf „Nach Update
   suchen“. Gefragt wird `api.github.com/repos/ben85keilert/multicam-recorder/releases/latest`
   ohne Anmeldung (das Repo ist öffentlich). Neuer ist ein Release, wenn sein `version_code` größer
@@ -116,8 +135,8 @@ Die App holt neue Versionen selbst aus den Releases dieses Repos auf GitHub (Ben
   (angelegt 16.12.2026, nicht im Repo, Regel 1). Debug- und Release-Bau signieren damit, sonst passen
   Bau vom Rechner und Release nicht zueinander. **Geht der Schlüssel verloren, nimmt kein Handy mehr
   ein Update an**; dann einmal deinstallieren. Darum beide Dateien sichern (außerhalb des Rechners).
-- **Stand 16.12.2026:** gebaut und auf der JVM geprüft (`AktualisierungTest`); an keinem Handy
-  gelaufen, kein Release angelegt. Prüfliste 13.
+- **Stand 18.12.2026:** gebaut und auf der JVM geprüft (`AktualisierungTest`); an keinem Handy
+  gelaufen, kein Release angelegt (`gh release list` leer). Prüfliste 13.
 
 ## Aufbau
 
