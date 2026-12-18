@@ -15,7 +15,7 @@ Plan und Stand: [`docs/plan.md`](docs/plan.md).
 |---|---|
 | `protokoll/` | Vertrag zwischen Leitgerät und Kamera-Agent, Beispielnachrichten für alle Seiten |
 | `src/leitstand/kern/` | Leitlogik ohne Oberfläche: Uhr, Agenten, Webcams, Ablauf, Prüfen, Zuschnitt, Kalibrieren, Orte (Fokus, Optik und Lage je Aufnahmeort), Attrappe |
-| `docs/tafeln/` | Vorlagen zum Ausdrucken für das Kalibrieren (A4, in 100 %) |
+| `docs/tafeln/` | Vorlagen zum Ausdrucken für das Kalibrieren (A4, in 100 %); Anleitung: [`docs/kalibrieren.md`](docs/kalibrieren.md) |
 | `src/leitstand/oberflaeche/` | Fenster (PySide6) |
 | `android/` | Kamera-Agent für Android (Kotlin, Camera2) |
 | `tests/` | Prüfungen mit Testbildern und Attrappen, ohne Kamera und ohne Handy |
