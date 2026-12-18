@@ -54,7 +54,15 @@ zweiten, Stopp. Was die jeweils andere Kamera dabei sieht, ist gleichgültig.
   bis die Hälfte davon.
 - **Dauer:** 30–40 s je Kamera.
 - **Bewegung:** langsam, sonst verwischt das Bild. Das Blatt in alle vier Bildecken und an alle
-  Ränder führen. Dabei nach links, rechts, oben und unten kippen und den Abstand etwas ändern.
+  Ränder führen.
+- **Kippen:** nach links, rechts, oben und unten, deutlich (30–45°). Das ist das Wichtigste:
+  Bei einem immer gerade gehaltenen Blatt lässt sich „große Brennweite, weit weg“ nicht von
+  „kleine Brennweite, nah“ unterscheiden. Erst am gekippten Blatt ist eine Kante näher als die
+  andere, und daraus ergibt sich die Brennweite.
+- **Abstand wechseln:** nur innerhalb von 0,6–1 m, mal näher, mal weiter. Nah reicht das Blatt
+  bis an den Bildrand, wo die Verzeichnung am stärksten ist; weiter weg ist es schärfer und
+  kommt leichter in die Ecken. Näher als 0,6 m wird es bei festem Fokus zu unscharf
+  (*ungeprüft, wo die Grenze an den Handys liegt*).
 - **Halten:** am Rand. Ein paar verdeckte Felder stören nicht.
 - **Licht:** hell und gleichmäßig, keine Spiegelung auf dem Blatt.
 
