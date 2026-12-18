@@ -91,8 +91,10 @@ jobs:
           mkdir -p "$ziel"
           cp app/build/outputs/apk/release/app-release.apk "$ziel/multicam-agent.apk"
           apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
-          ist=$("$apksigner" verify --print-certs "$ziel/multicam-agent.apk" \
-                | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          # Die Zeile heißt je nach Stand des Werkzeugs anders („Signer #1 …“ bei 35.0.0); darum
+          # zählt jede Zeile mit dem Fingerabdruck, und es darf nur einen geben.
+          "$apksigner" verify --print-certs "$ziel/multicam-agent.apk" | tee "$ziel/signatur.txt"
+          ist=$(sed -n 's/.*certificate SHA-256 digest: //p' "$ziel/signatur.txt" | sort -u)
           [ "$ist" = "$ZERTIFIKAT" ] || {
             echo "::error::Signiert mit $ist, erwartet $ZERTIFIKAT: Die Handys nähmen dieses Update nicht an"
             exit 1; }
