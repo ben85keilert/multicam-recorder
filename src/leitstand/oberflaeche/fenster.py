@@ -1,21 +1,27 @@
 """Leitstand-Fenster (PySide6): Kameras wählen, einstellen, Vorschau, Start/Stopp, Einsammeln.
 
 Alles, was warten kann (Netz, Kamera öffnen, Einsammeln), läuft im Hintergrund; das Fenster
-bekommt die Ergebnisse über Signale.
+bekommt die Ergebnisse über Signale. Was im Hintergrund läuft, steht mit Dauer und Fortschritt
+in der Zeile über dem Protokoll: Daran ist zu sehen, dass das Fenster arbeitet und nicht hängt.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import sys
+import time
 import traceback
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QRunnable, QStandardPaths, Qt, QThreadPool, QTimer, Signal, Slot
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import (
+    QColor, QFont, QFontDatabase, QFontMetricsF, QPixmap, QTextBlockFormat, QTextCharFormat,
+    QTextCursor,
+)
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QGridLayout, QGroupBox, QHBoxLayout,
-    QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
-    QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar,
+    QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from ..kern import fokus as fokus_ablage
@@ -27,6 +33,46 @@ from ..kern.webcam import WebcamKamera, webcams_finden
 AUFLOESUNGEN = [(1920, 1080), (1280, 720), (640, 480)]
 BILDRATEN = [30, 60]
 NEUER_ORT = "\0neu"     # Eintrag „neuer Ort …“ in der Liste der Orte; kein gültiger Name
+ZEITSPALTE = "  00:00:00  "   # so breit ist die Uhrzeit vor jeder Zeile des Protokolls
+BILD_AN = "background:#222;color:#ccc"
+BILD_AUS = "background:#111;color:#666"
+
+
+def _senden(signal, *werte) -> None:
+    """Sendet aus einem Hintergrundfaden ans Fenster. Ist das Fenster schon zu, gibt es den
+    Empfänger nicht mehr („Signal source has been deleted“); dann geht nur die Meldung verloren.
+    Ohne das brach die Ausnahme das Einsammeln ab, bevor aufnahme.json geschrieben war
+    (18.12.2026: Fenster während des Zuschnitts geschlossen)."""
+    try:
+        signal.emit(*werte)
+    except RuntimeError:
+        pass
+
+
+def dauer_text(sekunden: float) -> str:
+    return f"{int(sekunden) // 60}:{int(sekunden) % 60:02d}"
+
+
+def einstellung_text(r: dict) -> str:
+    """Was eine Kamera nach dem Einstellen meldet, in einer Zeile. Alles Übrige (Diagnose,
+    Bitrate, Stabilisierung, Ton) steht nach der Aufnahme in aufnahme.json."""
+    teile = [f"{r.get('breite', '?')}×{r.get('hoehe', '?')}", f"{r.get('bildrate', '?')} Bilder/s"]
+    if r.get("bildrate_gewuenscht") not in (None, r.get("bildrate")):
+        teile[-1] += f" (gewünscht {r['bildrate_gewuenscht']})"
+    if r.get("fokus"):
+        wert = r.get("fokus_dioptrien")
+        teile.append(f"Fokus {r['fokus']}" + (f" {wert:g}" if isinstance(wert, (int, float)) else ""))
+    if r.get("belichtung"):
+        ns = r.get("belichtung_ns")
+        teile.append(f"Belichtung {r['belichtung']}"
+                     + (f" {ns / 1e6:g} ms" if isinstance(ns, (int, float)) else ""))
+    if r.get("iso") is not None:
+        teile.append(f"ISO {r['iso']}")
+    if r.get("boost") not in (None, 100):
+        teile.append(f"Boost {r['boost']}")
+    if r.get("weissabgleich"):
+        teile.append(f"Weißabgleich {r['weissabgleich']}")
+    return ", ".join(teile)
 
 
 class _Signale(QObject):
@@ -44,14 +90,15 @@ class _Aufgabe(QRunnable):
         try:
             ergebnis = self.fn(*self.args)
         except Exception as f:  # noqa: BLE001 — jede Ausnahme gehört ins Protokoll des Fensters
-            self.signale.fehler.emit(f"{f}\n{traceback.format_exc(limit=3)}")
+            _senden(self.signale.fehler, f"{f}\n{traceback.format_exc(limit=3)}")
         else:
-            self.signale.fertig.emit(ergebnis)
+            _senden(self.signale.fertig, ergebnis)
 
 
 class Fenster(QMainWindow):
     _gefunden = Signal(object)    # aus dem Faden der mDNS-Suche
-    _meldung = Signal(str)        # aus Hintergrundaufgaben
+    _meldung = Signal(str)        # aus Hintergrundaufgaben: bleibt im Protokoll stehen
+    _stand = Signal(str, float)   # aus Hintergrundaufgaben: was gerade geschieht, Anteil 0…1 oder −1
 
     def __init__(self, ziel: Path | None = None, suchen: bool = True):
         super().__init__()
@@ -63,24 +110,41 @@ class Fenster(QMainWindow):
         self._laufende: set[_Aufgabe] = set()
         self.laeuft = False
         self._beschaeftigt = 0
+        self._im_ablauf = 0                     # Einstellen, Start, Stopp: solange bleibt die Auswahl
+        self._taetig: list[tuple[str, float]] = []   # was im Hintergrund läuft, seit wann
+        self._stand_text, self._stand_anteil = "", None
+        self._stand_zuletzt = 0.0
+        self._aufnahme_seit: float | None = None
+        self._schliesst = False                 # Fenster soll zu, sobald der Hintergrund fertig ist
+        self._an: dict[str, bool] = {}          # Haken je Kamera, wie zuletzt verarbeitet
+        self._zustand_vorher: dict[str, str] = {}
+        self._neu_einstellen: set[str] = set()  # ausgeschaltet gewesen: vor dem Start einstellen
+        self._abschnitt: str | None = None
         self._eingestellt_fuer: str | None | bool = False   # Ort beim letzten Einstellen; False = noch nie
         standard = Path(QStandardPaths.writableLocation(QStandardPaths.MoviesLocation)
                         or Path.home()) / "multicam-recorder"
         self._bauen(ziel or standard)
         self._gefunden.connect(self._fund_aufnehmen)
         self._meldung.connect(self.melden)
+        self._stand.connect(self._stand_setzen)
+        self.tafel.itemChanged.connect(self._haken_geaendert)
         self.suche = None
         if suchen:
             try:
                 from ..kern.suche import Suche
-                self.suche = Suche(lambda fund: self._gefunden.emit(fund))
-                self.melden("Suche nach Handys im Netz läuft (mDNS).")
+                self.suche = Suche(lambda fund: _senden(self._gefunden, fund))
+                self.melden("Suche nach Handys im Netz läuft (mDNS).", "Kameras")
             except Exception as f:  # noqa: BLE001
-                self.melden(f"mDNS-Suche nicht möglich: {f}. Handys über „Adresse …“ hinzufügen.")
+                self.melden(f"mDNS-Suche nicht möglich: {f}. Handys über „Adresse …“ hinzufügen.",
+                            "Kameras")
         self.takt = QTimer(self)
         self.takt.timeout.connect(self._vorschau_holen)
         self.takt.start(1000)
+        self.uhr = QTimer(self)                 # Dauer in der Standzeile weiterzählen
+        self.uhr.timeout.connect(self._stand_zeigen)
+        self.uhr.start(250)
         self._knoepfe()
+        self._stand_zeigen()
 
     # ------------------------------------------------------------------ Aufbau
 
@@ -162,13 +226,37 @@ class Fenster(QMainWindow):
             reihe.addWidget(k)
         spalte.addLayout(reihe)
 
-        self.protokoll = QPlainTextEdit()
-        self.protokoll.setReadOnly(True)
-        spalte.addWidget(self.protokoll, 1)
+        self.balken = QProgressBar()
+        self.balken.setTextVisible(False)
+        self.balken.setFixedHeight(8)
+        self.stand = QLabel()
+        self.stand.setWordWrap(True)
+        self.stand.setMinimumHeight(2 * self.stand.fontMetrics().lineSpacing())
+        self.stand.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        spalte.addWidget(self.balken)
+        spalte.addWidget(self.stand)
+        spalte.addStretch(1)
 
-        rechts = QWidget()
-        self.raster = QGridLayout(rechts)
+        self.protokoll = QTextEdit()
+        self.protokoll.setReadOnly(True)
+        schrift = QFontDatabase.systemFont(QFontDatabase.FixedFont)
+        self.protokoll.setFont(schrift)
+        self._zeitspalte = QFontMetricsF(schrift).horizontalAdvance(ZEITSPALTE)
+        dunkel = self.protokoll.palette().base().color().lightness() < 128
+        self._farbe_fehler = QColor("#ff8a80" if dunkel else "#b00020")
+        # Das Protokoll bleibt am Ende, bis jemand hochblättert; wer wieder ganz unten ist, folgt wieder.
+        leiste = self.protokoll.verticalScrollBar()
+        self._folgt = True
+        leiste.valueChanged.connect(lambda wert: setattr(self, "_folgt", wert >= leiste.maximum() - 2))
+        leiste.rangeChanged.connect(lambda _anfang, ende: self._folgt and leiste.setValue(ende))
+
+        bilder = QWidget()
+        self.raster = QGridLayout(bilder)
         self.raster.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        rechts = QSplitter(Qt.Vertical)     # Protokoll unter den Bildern: dort ist Platz für lange Zeilen
+        rechts.addWidget(bilder)
+        rechts.addWidget(self.protokoll)
+        rechts.setSizes([420, 280])
 
         teiler = QSplitter()
         teiler.addWidget(links)
@@ -218,19 +306,96 @@ class Fenster(QMainWindow):
         try:
             name = orte.anlegen(ziel, name, fokus_uebernehmen)
         except orte.OrtFehler as f:
-            self.melden(str(f))
+            self.melden(str(f), "Ort")
             self._orte_laden()
             return
         orte.zuletzt_merken(ziel, name)
         self._orte_laden(name)
         self.melden(f"Ort „{name}“ angelegt" + (", Fokus übernommen." if fokus_uebernehmen else
-                    ". Fokus hier einmal „messen und merken“, dann Optik und Lage aufnehmen."))
+                    ". Fokus hier einmal „messen und merken“, dann Optik und Lage aufnehmen."), "Ort")
 
     # ------------------------------------------------------------------ Hilfen
 
+    def _block(self, text: str, kopf: bool = False) -> None:
+        """Hängt einen Absatz ans Protokoll. Zeilen unter einer Überschrift sind so eingerückt,
+        dass umbrochener Text unter dem Text weiterläuft, nicht unter der Uhrzeit."""
+        absatz, zeichen = QTextBlockFormat(), QTextCharFormat()
+        if kopf:
+            zeichen.setFontWeight(QFont.Bold)
+        else:
+            absatz.setLeftMargin(self._zeitspalte)
+            absatz.setTextIndent(-self._zeitspalte)
+            if "fehler" in text.lower():
+                zeichen.setForeground(self._farbe_fehler)
+        zeiger = QTextCursor(self.protokoll.document())
+        zeiger.movePosition(QTextCursor.End)
+        if self.protokoll.document().isEmpty():
+            zeiger.setBlockFormat(absatz)
+        else:
+            zeiger.insertBlock(absatz)
+        zeiger.insertText(text, zeichen)
+
+    def abschnitt(self, titel: str, neu: bool = True) -> None:
+        """Beginnt im Protokoll einen Abschnitt: Leerzeile, dann Datum, Uhrzeit und Titel.
+        `neu=False`: nur, wenn der laufende Abschnitt anders heißt."""
+        if not neu and titel == self._abschnitt:
+            return
+        if self._abschnitt is not None:
+            self._block("", kopf=True)
+        self._abschnitt = titel
+        self._block(f"{dt.datetime.now():%d.%m.%Y %H:%M:%S} — {titel}", kopf=True)
+
     @Slot(str)
-    def melden(self, text: str) -> None:
-        self.protokoll.appendPlainText(text)
+    def melden(self, text: str, abschnitt: str | None = None) -> None:
+        """Eine Zeile ins Protokoll, mit Uhrzeit. `abschnitt`: gehört unter diese Überschrift;
+        ohne Angabe in den laufenden Abschnitt."""
+        if abschnitt is not None or self._abschnitt is None:
+            self.abschnitt(abschnitt or "Leitstand", neu=False)
+        zeit = f"  {dt.datetime.now():%H:%M:%S}  "
+        for nummer, zeile in enumerate(text.splitlines() or [""]):
+            self._block((zeit if nummer == 0 else " " * len(zeit)) + zeile)
+
+    def _melde(self, text: str) -> None:
+        """`melden` für Hintergrundfäden."""
+        _senden(self._meldung, text)
+
+    def _stand_senden(self, text: str, anteil: float | None = None) -> None:
+        """`stand` für Hintergrundfäden (kern/ablauf.py). Fortschritt kommt je Bild und je
+        Megabyte; mehr als zehnmal je Sekunde braucht das Fenster davon nicht."""
+        jetzt = time.monotonic()
+        if anteil is not None and jetzt - self._stand_zuletzt < 0.1:
+            return
+        self._stand_zuletzt = jetzt
+        _senden(self._stand, text, -1.0 if anteil is None else float(anteil))
+
+    @Slot(str, float)
+    def _stand_setzen(self, text: str, anteil: float) -> None:
+        self._stand_text, self._stand_anteil = text, (None if anteil < 0 else anteil)
+        self._stand_zeigen()
+
+    def _stand_zeigen(self) -> None:
+        """Zeile über dem Protokoll: was läuft, wie weit, wie lange schon."""
+        if self._taetig:
+            was, beginn = self._taetig[0]
+            text = was + (f" – {self._stand_text}" if self._stand_text else "")
+            if self._stand_anteil is None:
+                self.balken.setRange(0, 0)      # läuft hin und her: arbeitet, Anteil unbekannt
+            else:
+                self.balken.setRange(0, 1000)
+                self.balken.setValue(int(1000 * min(1.0, self._stand_anteil)))
+                text += f" ({100 * min(1.0, self._stand_anteil):.0f} %)"
+            text += f"  ·  seit {dauer_text(time.monotonic() - beginn)}"
+            if self._schliesst:
+                text += "  ·  danach schließt das Fenster"
+        else:
+            self.balken.setRange(0, 1000)
+            self.balken.setValue(0)
+            if self.laeuft and self._aufnahme_seit is not None:
+                text = f"● Aufnahme läuft  ·  seit {dauer_text(time.monotonic() - self._aufnahme_seit)}"
+            else:
+                text = "bereit"
+        if text != self.stand.text():
+            self.stand.setText(text)
 
     def _ausfuehren(self, aufgabe: _Aufgabe) -> None:
         """Startet im Pool und hält die Aufgabe fest, bis sie gemeldet hat: Ohne Verweis räumt
@@ -241,13 +406,28 @@ class Fenster(QMainWindow):
         aufgabe.setAutoDelete(False)
         self.pool.start(aufgabe)
 
-    def _hintergrund(self, fn, *args, fertig=None, fehler=None) -> None:
+    def _hintergrund(self, fn, *args, fertig=None, fehler=None, was: str | None = None,
+                     ablauf: bool = False) -> None:
+        """`was`: steht in der Standzeile, solange die Aufgabe läuft. `ablauf`: Einstellen, Start
+        oder Stopp; solange lassen sich keine Kameras an- oder abwählen."""
         aufgabe = _Aufgabe(fn, *args)
         self._beschaeftigt += 1
+        self._im_ablauf += ablauf
+        eintrag = (was, time.monotonic()) if was else None
+        if eintrag:
+            self._taetig.append(eintrag)
+            self._stand_text, self._stand_anteil = "", None
 
         def ende():
             self._beschaeftigt -= 1
+            self._im_ablauf -= ablauf
+            if eintrag:
+                self._taetig.remove(eintrag)
+                self._stand_text, self._stand_anteil = "", None
             self._knoepfe()
+            self._stand_zeigen()
+            if self._schliesst and self._beschaeftigt == 0:
+                QTimer.singleShot(0, self.close)
 
         def ok(ergebnis):
             ende()
@@ -261,6 +441,7 @@ class Fenster(QMainWindow):
         aufgabe.signale.fertig.connect(ok)
         aufgabe.signale.fehler.connect(schlecht)
         self._knoepfe()
+        self._stand_zeigen()
         self._ausfuehren(aufgabe)
 
     def _knoepfe(self) -> None:
@@ -288,6 +469,7 @@ class Fenster(QMainWindow):
         if s in self.kameras:
             return
         self.kameras[s] = k
+        self._an[s] = True
         zeile = self.tafel.rowCount()
         self.tafel.insertRow(zeile)
         feld = QTableWidgetItem(k.name)
@@ -301,32 +483,81 @@ class Fenster(QMainWindow):
         bild = QLabel(k.name)
         bild.setFixedSize(320, 200)
         bild.setAlignment(Qt.AlignCenter)
-        bild.setStyleSheet("background:#222;color:#ccc")
+        bild.setStyleSheet(BILD_AN)
         n = len(self.vorschauen)
         self.raster.addWidget(bild, n // 2, n % 2)
         self.vorschauen[s] = bild
-        self.melden(f"{k.name} ({adresse}) hinzugefügt.")
+        self.melden(f"{k.name} ({adresse}) hinzugefügt.", "Kameras")
 
     def _zustand(self, s: str, text: str) -> None:
         zeile = self._zeile(s)
         if zeile is not None:
             self.tafel.item(zeile, 3).setText(text)
 
+    def _haken_geaendert(self, feld: QTableWidgetItem) -> None:
+        """Haken weg: Die Kamera ist aus. Kein Bild, keine Anfragen; eine Webcam wird freigegeben.
+        Ein Handy lässt seine Kamera in der App offen: Protokoll 1 hat keinen Befehl dafür."""
+        s = feld.data(Qt.UserRole)
+        if feld.column() != 0 or s not in self.kameras:
+            return
+        an = feld.checkState() == Qt.Checked
+        if an == self._an[s]:
+            return
+        k, bild = self.kameras[s], self.vorschauen[s]
+        if self.laeuft or self._im_ablauf:
+            # die laufende Sitzung hält diese Kamera; ausgeschaltet nähme sie nichts mehr auf
+            self.tafel.blockSignals(True)
+            feld.setCheckState(Qt.Checked if self._an[s] else Qt.Unchecked)
+            self.tafel.blockSignals(False)
+            self.melden("Kameras lassen sich erst nach der Aufnahme an- oder abwählen."
+                        if self.laeuft else "Kameras lassen sich gleich wieder an- oder abwählen.")
+            return
+        self._an[s] = an
+        bild.clear()
+        if not an:
+            self._zustand_vorher[s] = self.tafel.item(self._zeile(s), 3).text()
+            bild.setText(f"{k.name}\naus")
+            bild.setStyleSheet(BILD_AUS)
+            self._zustand(s, "aus")
+            if k.art == "webcam":
+                self._neu_einstellen.add(s)
+                self._hintergrund(k.schliessen, was=f"{k.name} ausschalten")
+                self.melden(f"{k.name} ausgeschaltet, Kamera freigegeben.", "Kameras")
+            else:
+                self.melden(f"{k.name} abgewählt: kein Bild, keine Anfragen mehr. Die Kamera im Handy "
+                            "bleibt in der App offen.", "Kameras")
+        else:
+            bild.setText(k.name)
+            bild.setStyleSheet(BILD_AN)
+            neu = s in self._neu_einstellen
+            self._zustand(s, "nicht eingestellt" if neu else self._zustand_vorher.get(s, "gefunden"))
+            self.melden(f"{k.name} wieder dabei" + (": vor dem Start „Einstellen“." if neu else "."),
+                        "Kameras")
+
     # ------------------------------------------------------------------ Kameras finden
 
     def webcams_suchen(self) -> None:
         arbeit = Path(self.ziel.text()) / ".arbeit"
-        for index, name in webcams_finden():
-            if f"webcam:{index}" not in self.kameras:
+
+        def fertig(funde):
+            neu = [(index, name) for index, name in funde if f"webcam:{index}" not in self.kameras]
+            for index, name in neu:
                 self.kamera_hinzufuegen(WebcamKamera.opencv(index, name, arbeit), f"/dev/video{index}"
                                         if sys.platform.startswith("linux") else f"Index {index}")
+            if not neu:
+                self.melden("Keine weitere Webcam gefunden." if funde else "Keine Webcam gefunden.",
+                            "Kameras")
+
+        # unter Windows wird jede Nummer probiert; das kann dauern
+        self._hintergrund(webcams_finden, fertig=fertig, was="Webcams suchen")
 
     @Slot(object)
     def _fund_aufnehmen(self, fund) -> None:
         if f"agent:{fund.host}:{fund.port}" in self.kameras:
             return
         if fund.protokoll not in (None, str(protokoll.PROTOKOLL)):
-            self.melden(f"{fund.name}: Protokoll {fund.protokoll}, erwartet {protokoll.PROTOKOLL}")
+            self.melden(f"{fund.name}: Protokoll {fund.protokoll}, erwartet {protokoll.PROTOKOLL}",
+                        "Kameras")
             return
         self._agent_verbinden(fund.host, fund.port, fund.udp_port)
 
@@ -339,14 +570,15 @@ class Fenster(QMainWindow):
         if not host:
             host, port = port, str(protokoll.HTTP_PORT)
         if not port.isdigit():
-            self.melden(f"Ungültige Adresse: {text}")
+            self.melden(f"Ungültige Adresse: {text}", "Kameras")
             return
         self._agent_verbinden(host, int(port), None)
 
     def _agent_verbinden(self, host: str, port: int, udp_port: int | None) -> None:
         self._hintergrund(lambda: AgentKamera(host, port, udp_port=udp_port),
                           fertig=lambda k: self.kamera_hinzufuegen(k, f"{host}:{port}"),
-                          fehler=lambda t: self.melden(f"{host}:{port}: {t.splitlines()[0]}"))
+                          fehler=lambda t: self.melden(f"{host}:{port}: {t.splitlines()[0]}", "Kameras"),
+                          was=f"Verbinden mit {host}:{port}")
 
     # ------------------------------------------------------------------ Ablauf
 
@@ -358,11 +590,12 @@ class Fenster(QMainWindow):
     def einstellen(self) -> None:
         kameras = self.gewaehlt()
         if not kameras:
-            self.melden("Keine Kamera gewählt.")
+            self.melden("Keine Kamera gewählt.", "Einstellen")
             return
         sitzung = Sitzung(Path(self.ziel.text()), kameras, ort=self.gewaehlter_ort())
         e = self._einstellung()
-        self.melden(f"Einstellen: {e.breite}×{e.hoehe}, {e.bildrate} Bilder/s"
+        self.abschnitt("Einstellen")
+        self.melden(f"{e.breite}×{e.hoehe}, {e.bildrate} Bilder/s"
                     + (f", Ort „{sitzung.ort}“ …" if sitzung.ort else ", ohne Ort …"))
 
         def fertig(ergebnis):
@@ -371,25 +604,33 @@ class Fenster(QMainWindow):
                 r = ergebnis[k.schluessel()]
                 if isinstance(r, Exception):
                     self._zustand(k.schluessel(), "Fehler")
-                    self.melden(f"{k.name}: {r}")
+                    self.melden(f"{k.name}: Fehler: {r}")
                 else:
+                    self._neu_einstellen.discard(k.schluessel())
                     self._zustand(k.schluessel(), f"eingestellt, {r.get('bildrate')} Bilder/s")
-                    self.melden(f"{k.name}: {r}")
+                    self.melden(f"{k.name}: {einstellung_text(r)}")
 
         def reste_dann_einstellen(e):
-            sitzung.reste_abraeumen(melden=lambda t: self._meldung.emit(t))
-            return sitzung.einstellen(e, melden=lambda t: self._meldung.emit(t))
+            self._stand_senden("Reste früherer Aufnahmen auf den Geräten prüfen")
+            sitzung.reste_abraeumen(melden=self._melde)
+            return sitzung.einstellen(e, melden=self._melde, stand=self._stand_senden)
 
-        self._hintergrund(reste_dann_einstellen, e, fertig=fertig)
+        self._hintergrund(reste_dann_einstellen, e, fertig=fertig, was="Einstellen", ablauf=True)
 
     def starten(self) -> None:
         kameras = self.gewaehlt()
         if not kameras:
-            self.melden("Keine Kamera gewählt.")
+            self.melden("Keine Kamera gewählt.", "Aufnahme")
             return
         if self._eingestellt_fuer is not False and self._eingestellt_fuer != self.gewaehlter_ort():
             # sonst nähme das Handy mit dem Fokus des vorigen Orts auf
-            self.melden("Der Ort ist seit dem Einstellen gewechselt: erst „Einstellen“, dann Start.")
+            self.melden("Der Ort ist seit dem Einstellen gewechselt: erst „Einstellen“, dann Start.",
+                        "Aufnahme")
+            return
+        aus_gewesen = [k.name for k in kameras if k.schluessel() in self._neu_einstellen]
+        if aus_gewesen:
+            self.melden(f"{', '.join(aus_gewesen)} war ausgeschaltet: erst „Einstellen“, dann Start.",
+                        "Aufnahme")
             return
         ziel = Path(self.ziel.text())
         ziel.mkdir(parents=True, exist_ok=True)
@@ -402,18 +643,24 @@ class Fenster(QMainWindow):
         try:
             protokoll.aufnahme_id_pruefen(aufnahme_id)
         except protokoll.ProtokollFehler:
-            self.melden("Name: nur Buchstaben A–Z, Ziffern, _ und - (keine Umlaute, keine Leerzeichen).")
+            self.melden("Name: nur Buchstaben A–Z, Ziffern, _ und - (keine Umlaute, keine Leerzeichen).",
+                        "Aufnahme")
             return
+        sitzung = self.sitzung
 
         def fertig(aufnahme_id):
             self.laeuft = True
+            self._aufnahme_seit = time.monotonic()
             self._knoepfe()
             for k in kameras:
                 self._zustand(k.schluessel(), "Aufnahme")
-            self.melden(f"Aufnahme {aufnahme_id} läuft (Start in 2 s).")
+            self.melden(f"Aufnahme läuft (Start in 2 s), {len(kameras)} "
+                        + ("Kamera." if len(kameras) == 1 else "Kameras."))
 
+        self.abschnitt(f"Aufnahme {aufnahme_id}")
         self.melden("Uhren abgleichen, Start …")
-        self._hintergrund(self.sitzung.starten, aufnahme_id, fertig=fertig)
+        self._hintergrund(lambda: sitzung.starten(aufnahme_id, stand=self._stand_senden),
+                          fertig=fertig, was="Start", ablauf=True)
 
     def stoppen(self) -> None:
         if not self.laeuft:
@@ -422,13 +669,18 @@ class Fenster(QMainWindow):
         loeschen = self.loeschen.isChecked()
         self.laeuft = False
 
+        self._aufnahme_seit = None
+        for k in sitzung.kameras:
+            self._zustand(k.schluessel(), "einsammeln")
+
         def ablauf():
+            self._stand_senden("Stopp an alle Kameras senden")
             ergebnis = sitzung.stoppen()
             for s, r in ergebnis.items():
                 if isinstance(r, Exception):
-                    self._meldung.emit(f"{s}: Stopp: {r}")
-            return sitzung.einsammeln(auf_geraet_loeschen=loeschen,
-                                      melden=lambda t: self._meldung.emit(t))
+                    self._melde(f"{s}: Stopp: Fehler: {r}")
+            return sitzung.einsammeln(auf_geraet_loeschen=loeschen, melden=self._melde,
+                                      stand=self._stand_senden)
 
         def fertig(bericht):
             for k in sitzung.kameras:
@@ -441,8 +693,9 @@ class Fenster(QMainWindow):
                 self.melden(f"Fertig: {ordner} — {z.get('bilder')} Bilder je Kamera, "
                             f"Rest höchstens {max(z.get('rest_max_ms', {0: 0}).values())} ms")
 
+        self.abschnitt(f"Aufnahme {sitzung.aufnahme_id}", neu=False)
         self.melden("Stopp, einsammeln …")
-        self._hintergrund(ablauf, fertig=fertig)
+        self._hintergrund(ablauf, fertig=fertig, was="Einsammeln", ablauf=True)
 
     # ------------------------------------------------------------------ Vorschau
 
@@ -460,7 +713,7 @@ class Fenster(QMainWindow):
 
     def _vorschau_zeigen(self, s: str, daten: bytes | None) -> None:
         self._vorschau_unterwegs.discard(s)
-        if not daten or s not in self.vorschauen:
+        if not daten or s not in self.vorschauen or not self._an.get(s):   # aus: kein Bild
             return
         bild = QPixmap()
         if bild.loadFromData(daten):
@@ -474,12 +727,32 @@ class Fenster(QMainWindow):
                 self, "Aufnahme läuft", "Eine Aufnahme läuft. Trotzdem beenden?") != QMessageBox.Yes:
             ereignis.ignore()
             return
+        if self._beschaeftigt:
+            # Am 18.12.2026 wurde das Fenster während des Zuschnitts geschlossen; die Aufnahme blieb
+            # ohne aufnahme.json und ohne Zuschnitt liegen. Darum zu Ende arbeiten, dann schließen.
+            was = ", ".join(w for w, _ in self._taetig) or "eine Aufgabe"
+            if not self._schliesst:
+                self._schliesst = True
+                self.melden(f"Es läuft noch: {was}. Das Fenster schließt, sobald das fertig ist.")
+                self._stand_zeigen()
+                ereignis.ignore()
+                return
+            # Die Aufgabe läuft auch ohne Fenster zu Ende, das Programm endet erst danach (Probe
+            # 18.12.2026 ohne Bildschirm, Aufgabe von 7 s: Ergebnis geschrieben, Ende nach 7,6 s).
+            if QMessageBox.question(
+                    self, "Noch nicht fertig", f"Es läuft noch: {was}.\n\nDas Fenster jetzt schon "
+                    "schließen? Die Arbeit läuft ohne Fenster zu Ende, Meldungen sind dann nicht "
+                    "mehr zu sehen. Das Programm endet erst, wenn sie fertig ist.") != QMessageBox.Yes:
+                ereignis.ignore()
+                return
         self.takt.stop()
+        self.uhr.stop()
         if self.suche:
             self.suche.beenden()
-        for k in self.kameras.values():
-            k.schliessen()
-        self.pool.waitForDone(3000)
+        if not self._beschaeftigt:      # sonst arbeitet der Hintergrund noch mit den Kameras
+            for k in self.kameras.values():
+                k.schliessen()
+            self.pool.waitForDone(3000)
         super().closeEvent(ereignis)
 
 

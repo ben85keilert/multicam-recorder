@@ -75,7 +75,8 @@ class Kamera(abc.ABC):
     def vorschau_jpeg(self) -> bytes | None: ...
 
     @abc.abstractmethod
-    def einsammeln(self, aufnahme_id: str, ziel_video: Path, fortschritt=None) -> Ergebnis: ...
+    def einsammeln(self, aufnahme_id: str, ziel_video: Path, fortschritt=None) -> Ergebnis:
+        """Legt das Video nach `ziel_video`. `fortschritt(geholt, gesamt)` in Bytes, solange geholt wird."""
 
     def aufraeumen(self, aufnahme_id: str) -> None:
         """Nach geprüftem Einsammeln: Dateien auf dem Gerät löschen."""
@@ -175,7 +176,9 @@ class AgentKamera(Kamera):
         ziel_video = Path(ziel_video)
         roh_csv = ziel_video.with_name(ziel_video.stem + "_zeiten_agent.csv")
         self.agent.holen(zeiten_name, roh_csv, liste[zeiten_name]["sha256"])
-        self.agent.holen(video_name, ziel_video, liste[video_name]["sha256"], fortschritt)
+        groesse = int(liste[video_name].get("groesse") or 0)
+        self.agent.holen(video_name, ziel_video, liste[video_name]["sha256"],
+                         (lambda geholt: fortschritt(geholt, groesse)) if fortschritt else None)
         zeiten_agent = protokoll.zeiten_lesen(roh_csv.read_text(encoding="utf-8"))
         umrechnung = uhr.Umrechnung(self.vorher, self.nachher)
         warnungen = []

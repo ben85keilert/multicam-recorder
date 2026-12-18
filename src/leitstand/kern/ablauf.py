@@ -10,6 +10,7 @@ import datetime as dt
 import json
 import platform
 import shutil
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
@@ -41,6 +42,15 @@ class AblaufFehler(RuntimeError):
     pass
 
 
+def _still(text: str, anteil: float | None = None) -> None:
+    """Ersatz für `stand`, wenn niemand zusieht."""
+
+
+# `melden(text)` nimmt, was im Protokoll stehen bleibt. `stand(text, anteil)` nimmt, was gerade
+# geschieht und gleich wieder überholt ist (Bild 300 von 1800); `anteil` 0…1 oder None, wenn
+# sich kein Anteil nennen lässt. `stand` wird oft gerufen, auch aus mehreren Fäden zugleich.
+
+
 class Sitzung:
     def __init__(self, ziel: Path, kameras: list[Kamera] | None = None, ort: str | None = None):
         """`ort`: Name des Aufnahmeorts (kern/orte.py). Fokus, Optik und Lage gelten je Ort;
@@ -55,12 +65,13 @@ class Sitzung:
         self.start_ns: int | None = None
         self.stop_ns: int | None = None
 
-    def einstellen(self, e: Einstellung, melden=print) -> dict[str, object]:
+    def einstellen(self, e: Einstellung, melden=print, stand=_still) -> dict[str, object]:
         """Stellt alle Kameras ein. Fokus „messen_dann_fest“: den gemessenen Wert je Handy und Ort
         merken (kern/fokus.py); „fest“: den für diesen Ort gemerkten Wert vorgeben."""
         if e.fokus == "fest" and not e.fokus_werte:
             e.fokus_werte = fokus.werte(self.platz)
         self.einstellung = e
+        stand("Kameras einstellen" + (", Fokus messen" if e.fokus == "messen_dann_fest" else ""))
         ergebnis = _alle(self.kameras, lambda k: k.einstellen(e))
         for k in self.kameras:
             r, schluessel = ergebnis[k.schluessel()], k.fokus_schluessel()
@@ -76,17 +87,19 @@ class Sitzung:
                 melden(f"{k.name}: Fokus ohne Einheit (UNCALIBRATED) — Schärfe in der Vorschau prüfen")
         return ergebnis
 
-    def starten(self, aufnahme_id: str | None = None, vorlauf_s: float = 2.0) -> str:
+    def starten(self, aufnahme_id: str | None = None, vorlauf_s: float = 2.0, stand=_still) -> str:
         if not self.kameras:
             raise AblaufFehler("keine Kamera gewählt")
         aufnahme_id = protokoll.aufnahme_id_pruefen(aufnahme_id or neue_aufnahme_id())
         if (self.ziel / aufnahme_id).exists():
             raise AblaufFehler(f"{self.ziel / aufnahme_id} gibt es schon")
+        stand("Uhren abgleichen")
         fehler = {s: f for s, f in _alle(self.kameras, lambda k: k.uhr_vorher()).items()
                   if isinstance(f, Exception)}
         if fehler:
             raise AblaufFehler("Uhrenabgleich: " + "; ".join(f"{s}: {f}" for s, f in fehler.items()))
         # Der Vorlauf deckt die Befehle an alle ab; jeder Agent wartet selbst bis start_ns
+        stand("Start an alle Kameras senden")
         start_ns = uhr.jetzt_ns() + int(vorlauf_s * 1e9)
         fehler = {s: f for s, f in _alle(self.kameras, lambda k: k.starten(aufnahme_id, start_ns)).items()
                   if isinstance(f, Exception)}
@@ -108,7 +121,7 @@ class Sitzung:
         return _alle(self.kameras, lambda k: k.stoppen(aufnahme_id))
 
     def einsammeln(self, auf_geraet_loeschen: bool = True, zuschneiden: bool = True,
-                   melden=print) -> dict:
+                   melden=print, stand=_still) -> dict:
         """Holt alle Dateien, prüft, schneidet zu und schreibt aufnahme.json. Gibt deren Inhalt zurück."""
         if self.aufnahme_id is None:
             raise AblaufFehler("keine Aufnahme")
@@ -118,10 +131,26 @@ class Sitzung:
         roh.mkdir(parents=True, exist_ok=False)
         namen = {k.schluessel(): f"cam{i:02d}" for i, k in enumerate(self.kameras, start=1)}
 
+        geholt: dict[str, tuple[int, int]] = {}     # je Kamera: Bytes geholt, Bytes gesamt
+        sperre = threading.Lock()
+
         def holen(k: Kamera) -> Ergebnis:
             melden(f"{k.name}: einsammeln …")
-            return k.einsammeln(aufnahme_id, roh / f"{namen[k.schluessel()]}.mp4")
 
+            def fortschritt(bytes_geholt: int, bytes_gesamt: int) -> None:
+                with sperre:
+                    geholt[k.name] = (bytes_geholt, bytes_gesamt)
+                    teile = [f"{n} {a / 1e6:.0f} von {b / 1e6:.0f} MB" for n, (a, b) in geholt.items()]
+                    summe = sum(b for _, b in geholt.values())
+                    anteil = sum(a for a, _ in geholt.values()) / summe if summe else None
+                stand("Videos holen: " + ", ".join(teile), anteil)
+
+            ergebnis = k.einsammeln(aufnahme_id, roh / f"{namen[k.schluessel()]}.mp4", fortschritt)
+            melden(f"{k.name}: geholt als {namen[k.schluessel()]}, "
+                   f"{ergebnis.video.stat().st_size / 1e6:.1f} MB, {len(ergebnis.zeiten_ns)} Bilder")
+            return ergebnis
+
+        stand("Videos holen")
         ergebnisse = _alle(self.kameras, holen)
         bericht: dict = {
             "aufnahme_id": aufnahme_id,
@@ -144,6 +173,7 @@ class Sitzung:
             else:
                 (roh / f"{name}_zeiten.csv").write_text(
                     protokoll.zeiten_schreiben(e.zeiten_ns), encoding="utf-8")
+                stand(f"{k.name}: Video prüfen (Bilder zählen)")
                 befund = pruefen.pruefen(e.video, e.zeiten_ns, self.einstellung.bildrate)
                 eintrag.update({"einstellung": e.einstellung, "uhr": e.uhr,
                                 "pruefung": befund.als_dict(),
@@ -159,10 +189,16 @@ class Sitzung:
                 plan = zuschnitt.planen(zeiten, self.einstellung.bildrate)
                 videos = ordner / "videos"
                 videos.mkdir()
-                for name, auswahl in plan.auswahl.items():
+                for nummer, (name, auswahl) in enumerate(plan.auswahl.items()):
                     melden(f"{name}: zuschneiden ({plan.bilder} Bilder) …")
+
+                    def fortschritt(bilder: int, gesamt: int, name=name, nummer=nummer) -> None:
+                        stand(f"zuschneiden: {name} ({nummer + 1} von {len(plan.auswahl)}), "
+                              f"Bild {bilder} von {gesamt}",
+                              (nummer + bilder / max(1, gesamt)) / len(plan.auswahl))
+
                     zuschnitt.schreiben(roh / f"{name}.mp4", videos / f"{name}.mp4", auswahl,
-                                        plan.bildrate)
+                                        plan.bildrate, fortschritt)
                 bericht["zuschnitt"] = plan.als_dict()
                 bericht["pose2sim"] = {"frame_rate": self.einstellung.bildrate,
                                        "hinweis": "Config.toml: frame_rate fest eintragen statt 'auto'"}
@@ -176,12 +212,14 @@ class Sitzung:
         (ordner / "aufnahme.json").write_text(
             json.dumps(bericht, ensure_ascii=False, indent=2), encoding="utf-8")
         if self.ort:
+            stand("Kalibrierung des Orts zuordnen")
             try:    # die letzte Lage dieses Orts, falls schon eine gerechnet ist
                 kalibrieren.lage_zuordnen(ordner, melden)
             except Exception as fehler:  # noqa: BLE001 — die Aufnahme ist da, auch wenn das Zuordnen scheitert
                 melden(f"Kalibrierung: nicht zugeordnet ({fehler})")
 
         if auf_geraet_loeschen:
+            stand("Auf den Geräten löschen")
             for k in self.kameras:
                 if not isinstance(ergebnisse[k.schluessel()], Exception):
                     try:

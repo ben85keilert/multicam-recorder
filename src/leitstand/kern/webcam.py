@@ -365,5 +365,10 @@ class WebcamKamera(Kamera):
                         uhr={"art": "Uhr des Leitstands"}, warnungen=warnungen)
 
     def schliessen(self) -> None:
+        """Gibt die Kamera frei (Leitstand: abgewählt oder Fenster zu). Danach erst wieder einstellen:
+        Ohne das nähme `starten` aus einer geschlossenen Quelle auf, also nichts."""
         self._lesen_halten()
         self.quelle.schliessen()
+        with self._sperre:
+            self._letztes = None
+        self._bildrate_gemessen = None

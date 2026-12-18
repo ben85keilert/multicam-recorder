@@ -67,8 +67,10 @@ def _encoder() -> list[str]:
     return ["-c:v", "mpeg4", "-q:v", "2"]
 
 
-def schreiben(quelle: Path, ziel: Path, auswahl: list[int], bildrate: float) -> int:
-    """Liest `quelle` einmal von vorn und schreibt die gewählten Bilder (auch doppelte) nach `ziel`."""
+def schreiben(quelle: Path, ziel: Path, auswahl: list[int], bildrate: float,
+              fortschritt=None) -> int:
+    """Liest `quelle` einmal von vorn und schreibt die gewählten Bilder (auch doppelte) nach `ziel`.
+    `fortschritt(geschrieben, gesamt)` wird je Bild gerufen."""
     if shutil.which("ffmpeg") is None:
         raise RuntimeError("ffmpeg fehlt")
     cap = cv2.VideoCapture(str(quelle))
@@ -96,6 +98,8 @@ def schreiben(quelle: Path, ziel: Path, auswahl: list[int], bildrate: float) -> 
                 nummer, bild = nummer + 1, neu
             prozess.stdin.write(bild.tobytes())
             geschrieben += 1
+            if fortschritt:
+                fortschritt(geschrieben, len(auswahl))
     finally:
         cap.release()
         prozess.stdin.close()

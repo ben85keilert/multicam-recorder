@@ -128,10 +128,24 @@ Kamera). Formate laut `ffmpeg -f v4l2 -list_formats all`: MJPEG und YUYV, höchs
   „Einstellen“ für den gewählten Ort.
 - Gedrehte Videos (Hochformat vom Handy): erzeugtes Video mit `-display_rotation 90` wird
   hochkant zugeschnitten (`tests/test_zuschnitt.py`).
+- Fenster (18.12.2026, `tests/test_oberflaeche.py`, Attrappe und Testbild, ohne Bildschirm):
+  Protokoll in Abschnitten mit Datum und Uhrzeit; die Zeile über dem Protokoll nennt, was im
+  Hintergrund läuft, mit Fortschritt und Dauer; abgewählte Kamera zeigt kein Bild und bekommt
+  keine Anfragen, die Webcam wird freigegeben und verlangt danach „Einstellen“; Schließen während
+  des Einsammelns wartet, bis es fertig ist. Anlass: Am 18.12.2026 wurde das Fenster während des
+  Zuschnitts geschlossen, weil es eingefroren schien; die Aufnahme blieb ohne `aufnahme.json`.
+  Gemessen am selben Tag (Attrappe und Testbild, 1920 × 1080, 8 Kerne): Die Ereignisschleife des
+  Fensters stockt beim Einsammeln höchstens 50 ms; der Zuschnitt braucht für 120 Bilder ein bis
+  zwei Sekunden, für eine Minute Aufnahme mit drei Kameras also grob eine bis anderthalb Minuten
+  (*hochgerechnet*).
+  An echten Kameras *ungeprüft*.
 
 ## Offen
 
 - Zweite Webcam (USB) und Windows: Regelwerte unter MSMF *ungeprüft*.
+- Abgewähltes Handy: Die Kamera bleibt in der App offen. Protokoll 1 hat keinen Befehl, sie zu
+  schließen (`protokoll/vertrag.md`, Tafel der Befehle); nötig wären Vertrag, Beispiel, Attrappe,
+  Kotlin und ein neuer Stand der App. Von Ben nicht entschieden (18.12.2026).
 - Xiaomi: Fokus fest bei 5,5 (Prüfliste 3) ist **keine** Dioptrienzahl: Das Xiaomi meldet
   `fokus_kalibrierung` `UNCALIBRATED` (17.12.2026, `aufnahme.json` von `2026-12-17_124611_dunkel`),
   der Wert hat also keine physikalische Einheit (Android-Doku). Ob das Bild scharf ist, bleibt vor
