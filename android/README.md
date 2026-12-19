@@ -113,8 +113,10 @@ Die App holt neue Versionen selbst aus den Releases dieses Repos auf GitHub (Ben
   ```
 
   Probe am 18.12.2026 (Lauf 50351969470): Prüfungen, Bau und Signatur grün, Zertifikat wie
-  erwartet. **Ein echtes Release ist noch nicht gelaufen**; der letzte Schritt (Release anlegen)
-  ist also ungeprüft.
+  erwartet. Erstes Release `v0.2.0` am 19.12.2026 (Lauf 50491402545, 2 min 19 s): alle Schritte
+  grün, auch „Release anlegen“. Nachgesehen am Rechner: `releases/latest` nennt `v0.2.0` mit
+  beiden Dateien, `sha256` der geladenen APK wie in `aktualisierung.json`, `apksigner` zeigt das
+  eigene Zertifikat, `aapt2` Paket `io.github.ben85keilert.multicam`, `versionCode` 30.
 - **Suchen:** 30 s nach dem Start des Agenten und dann alle 6 Stunden, dazu der Knopf „Nach Update
   suchen“. Gefragt wird `api.github.com/repos/ben85keilert/multicam-recorder/releases/latest`
   ohne Anmeldung (das Repo ist öffentlich). Neuer ist ein Release, wenn sein `version_code` größer
@@ -135,8 +137,9 @@ Die App holt neue Versionen selbst aus den Releases dieses Repos auf GitHub (Ben
   (angelegt 16.12.2026, nicht im Repo, Regel 1). Debug- und Release-Bau signieren damit, sonst passen
   Bau vom Rechner und Release nicht zueinander. **Geht der Schlüssel verloren, nimmt kein Handy mehr
   ein Update an**; dann einmal deinstallieren. Darum beide Dateien sichern (außerhalb des Rechners).
-- **Stand 18.12.2026:** gebaut und auf der JVM geprüft (`AktualisierungTest`); an keinem Handy
-  gelaufen, kein Release angelegt (`gh release list` leer). Prüfliste 13.
+- **Stand 19.12.2026:** gebaut und auf der JVM geprüft (`AktualisierungTest`); Release `v0.2.0`
+  liegt auf GitHub. Dass ein Handy es holt und installiert, ist noch an keinem Gerät gelaufen.
+  Prüfliste 13.
 
 ## Aufbau
 
