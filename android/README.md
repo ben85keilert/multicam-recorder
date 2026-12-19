@@ -93,7 +93,7 @@ Ruhe abgewiesen („erst einstellen“), Einstellen weckt.
 
 Die App holt neue Versionen selbst aus den Releases dieses Repos auf GitHub (Ben, 16.12.2026).
 
-- **Veröffentlichen (Ben):** `android/veroeffentlichen.sh 0.2.0` — nur von gepushtem `main`;
+- **Veröffentlichen:** `android/veroeffentlichen.sh 0.2.0` — nur von gepushtem `main`;
   prüft auf der JVM und setzt den Tag `v0.2.0`. Den Rest macht GitHub
   (`.github/workflows/app-release.yml`): prüfen, bauen, signieren, Release mit
   `multicam-agent.apk` und `aktualisierung.json` (`version_code`, `version_name`, `sha256`)
