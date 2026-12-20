@@ -1,10 +1,13 @@
 """Ganze Aufnahme: Testbild-Webcam + zwei Attrappen (eine mit Drift und krummer Bildrate)."""
 
 import json
+import threading
 import time
 
+import pytest
+
 from leitstand.kern import pruefen, zuschnitt
-from leitstand.kern.ablauf import Sitzung
+from leitstand.kern.ablauf import Abbruch, Sitzung
 from leitstand.kern.attrappe import Attrappe
 from leitstand.kern.geraete import AgentKamera, Einstellung
 from leitstand.kern.webcam import TestbildQuelle, WebcamKamera
@@ -71,6 +74,66 @@ def test_aufnahme_von_anfang_bis_ablage(tmp_path, attrappe):
 
     # Auf den Geräten ist aufgeräumt
     assert attrappe.dateien() == {"dateien": []}
+
+
+def test_abbrechen_zuschnitt_entfaellt_und_aufnahme_verwerfen(tmp_path, attrappe):
+    """„Abbrechen“: Der Zuschnitt einer Aufnahme entfällt, alles Übrige bleibt ganz. Eine Aufnahme,
+    die niemand mehr will, wird auf dem Gerät gelöscht, ohne sie zu holen. Bricht das Holen ab,
+    ist nichts gelöscht."""
+    kamera = AgentKamera("127.0.0.1", attrappe.http_port, code=attrappe.code)
+    sitzung = Sitzung(tmp_path / "aufnahmen", [kamera])
+    liegt = lambda: sorted(p.name for p in attrappe.ordner.glob("*.mp4"))    # noqa: E731
+    try:
+        assert not isinstance(sitzung.einstellen(Einstellung(breite=320, hoehe=240, bildrate=30))[kamera.schluessel()], Exception)
+        # 1. Zuschnitt abgebrochen, bevor er beginnt
+        sitzung.starten("ohne_zuschnitt", vorlauf_s=0.5)
+        time.sleep(1.5)
+        sitzung.stoppen()
+        ohne = threading.Event()
+        ohne.set()
+        meldungen = []
+        bericht = sitzung.einsammeln(melden=meldungen.append, ohne_zuschnitt=ohne)
+        ordner = tmp_path / "aufnahmen" / "ohne_zuschnitt"
+        assert bericht["zuschnitt"] == {"fehler": "abgebrochen"} and "pose2sim" not in bericht
+        assert (ordner / "roh" / "cam01.mp4").is_file() and not (ordner / "videos").exists()
+        assert json.loads((ordner / "aufnahme.json").read_text(encoding="utf-8")) == bericht
+        assert "Zuschnitt abgebrochen: Die Rohvideos liegen in roh/." in meldungen and liegt() == []
+        # 2. Zuschnitt mittendrin abgebrochen
+        sitzung.starten("mittendrin", vorlauf_s=0.5)
+        time.sleep(1.5)
+        sitzung.stoppen()
+        mitten = threading.Event()
+
+        def stand(text, anteil=None):
+            if text.startswith("zuschneiden") and "Bild 5 " in text:
+                mitten.set()
+
+        bericht = sitzung.einsammeln(melden=lambda _t: None, stand=stand, ohne_zuschnitt=mitten)
+        assert bericht["zuschnitt"] == {"fehler": "abgebrochen"}
+        assert not (tmp_path / "aufnahmen" / "mittendrin" / "videos").exists()
+        assert (tmp_path / "aufnahmen" / "mittendrin" / "aufnahme.json").is_file()
+        # 3. verwerfen, während die Aufnahme läuft
+        sitzung.starten("verworfen", vorlauf_s=0.5)
+        time.sleep(1.0)
+        sitzung.verwerfen(melden=meldungen.append)
+        assert sitzung.aufnahme_id is None and liegt() == [] and attrappe.zustand == "eingestellt"
+        assert not (tmp_path / "aufnahmen" / "verworfen").exists()
+        # 4. Abbruch beim Holen: kommt heraus, nichts ist gelöscht; danach verwerfen
+        sitzung.starten("beim_holen", vorlauf_s=0.5)
+        time.sleep(1.0)
+        sitzung.stoppen()
+
+        def halt(text, anteil=None):
+            if text.startswith("Videos holen:"):
+                raise Abbruch()
+
+        with pytest.raises(Abbruch):
+            sitzung.einsammeln(melden=lambda _t: None, stand=halt)
+        assert liegt() == ["beim_holen.mp4"] and sitzung.aufnahme_id == "beim_holen"
+        sitzung.verwerfen()
+        assert liegt() == []
+    finally:
+        kamera.schliessen()
 
 
 def test_plan_waehlt_naechstes_bild():

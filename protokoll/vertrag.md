@@ -134,9 +134,21 @@ ist kein Fehler. Zahlen dürfen ganz ankommen (`1` statt `1.0`).
 |---|---|---|
 | `zoom` | Zahl aus `zoom_bereich` der Kamera in `info`. Unter 1 schaltet ein Handy mit mehreren Rückkameras auf das Weitwinkel (Android `CONTROL_ZOOM_RATIO`). Fehlt `zoom_bereich`, geht nur 1 | 1 |
 | `belichtung_max_ns` | Obergrenze der Belichtung bei `messen_dann_fest`; was fehlt, gleichen ISO und Boost aus, soweit der Sensor reicht. Für Kalibrieraufnahmen (bewegte Tafel) | 0,9 Bilddauer |
+| `belichtung_korrektur` | Heller (+) oder dunkler (−) als die Automatik gemessen hat, in Blendenstufen von −4 bis 4: 1 = doppelt so hell. Erst ISO und Boost, dann längere Belichtung bis `belichtung_max_ns` | 0 |
+| `iso_max` | Obergrenze der Verstärkung ISO × Boost/100 (ganze Zahl ≥ 1). Was fehlt, bringt längere Belichtung bis `belichtung_max_ns`; danach wird das Bild dunkler | Grenze des Sensors |
 | `vorschau_breite` | Mindestbreite des Vorschaubilds in Pixeln (vor dem Drehen); der Agent nimmt die kleinste Größe, die er ab dieser Breite hat. Lehnt die Kamera sie neben dem Video ab, versucht er 640, dann ohne Vorschau | 640 |
 | `vorschau_aufnahme_jedes` | Während der Aufnahme geht jedes N-te Bild zusätzlich in die Vorschau; 0 = keine Vorschau während der Aufnahme. Höchstens die Bildrate (mindestens ein Bild je Sekunde); ohne Vorschau gilt 0 | 0 |
 | `ruhe_nach_s` | Nach so vielen Sekunden ohne Befehl geht der Agent in die Ruhe; 0 = nie | 900 |
+
+`belichtung_korrektur` und `iso_max` (seit 20.12.2026, ohne neue Nummer des Protokolls: Ein Agent,
+der sie nicht kennt, lässt sie liegen) gelten je Kamera; der Leitstand schickt sie nur den
+Kameras, für die sie gewählt sind. Legt der Agent Belichtung und ISO selbst fest (Android:
+`MANUAL_SENSOR`), nennt die Antwort `belichtung_korrektur`, `iso_max` (wenn verlangt) und
+`helligkeit`: den Anteil der Soll-Helligkeit (Belichtung × ISO × Boost der Automatik × 2^Korrektur),
+der mit den gesperrten Werten erreicht ist; 1 = erreicht, 0,5 = eine Blendenstufe zu dunkel.
+Fehlen die Felder in der Antwort, sind Korrektur und Grenze nicht angewandt; der Leitstand meldet
+das. Die Rechnung dazu: `Belichtung.waehlen` in der App, geprüft auf der JVM (`BelichtungTest`),
+an keinem Handy.
 
 **Vorschau:** Außerhalb der Aufnahme immer, wenn eingestellt. Während der Aufnahme nur, wenn
 `vorschau_aufnahme_jedes` > 0 gilt; sonst 409. In der Ruhe 409 mit `fehler` = `"ruhe"`.

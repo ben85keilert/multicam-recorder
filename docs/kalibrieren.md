@@ -64,6 +64,22 @@ höchstens 5 ms Belichtung, damit das bewegte Blatt nicht verwischt (Abschnitt �
 mitsehen“, letzter Absatz). Darum verlangt das Hauptfenster nach dem Kalibrieren einmal
 „Einstellen“, bevor es aufnimmt.
 
+**Zu dunkel bei 5 ms:** Kann der Sensor eines Handys die kurze Belichtung nicht ausgleichen,
+wird sein Bild dunkel, und das Blatt wird dort nur noch nah vor der Kamera erkannt (Ben,
+20.12.2026, Xiaomi 21081111RG im Wohnzimmer; die Lage kam damit falsch heraus). Das
+Kalibrierfenster sieht das an der Antwort des Handys (`helligkeit`, App ab dem Release nach
+v0.2.0) und lässt dann nur dieses Handy länger belichten, so lang wie nötig, höchstens 20 ms;
+es steht im Protokoll. Länger belichtet verwischt das bewegte Blatt mehr: dort langsamer
+bewegen. Die 20 ms sind eine Vorgabe, an keinem Handy gemessen. Bleibt ein Bild trotzdem zu
+dunkel, hilft mehr Licht oder „je Kamera …“ im Hauptfenster (Abschnitt „Einstellungen je
+Kamera“).
+
+**Abbrechen:** „✕ Abbrechen“ im Kalibrierfenster (oder neben dem Fortschritt im Hauptfenster)
+bricht den laufenden Schritt ab, während der Aufnahme wie während der Rechnung. Die kurze
+Aufnahme wird auf den Handys gelöscht, nichts wird gerechnet oder gemerkt; was vorher für den
+Ort gerechnet war, gilt weiter. Eine Rechnung hört an der nächsten Stelle auf, an der sie ihren
+Stand meldet (je Bild beim Suchen der Blätter; die Optik selbst rechnet einige Sekunden zu Ende).
+
 Die Zeit zwischen dem Ende eines Schritts und seinem Ergebnis (Video holen, Blätter in jedem
 Bild suchen) ist an Handys *ungemessen*; der Fortschritt steht in der Zeile über dem Protokoll
 des Hauptfensters. Am Laptop braucht die Suche für Lage und Boden je Kamera etwa so lange,
@@ -157,6 +173,23 @@ Blatt nicht zu beiden Kameras. Die Rechnung nimmt das Video, nicht die Vorschau.
 Zur Kontrolle den Abstand von Linse zu Linse mit dem Maßband messen; das Ergebnis des Schritts
 nennt ihn („Abstand cam01–cam02“).
 
+**„Die Lage ist unsicher“:** Der Fehler im Bild allein sagt nicht, ob die Lage stimmt. Sieht
+das Kamerapaar das Blatt nur an einem Fleck, passen viele Lagen fast gleich gut zu den Bildern
+(Ben, 20.12.2026: 13 cm Abstand gerechnet bei 0,15 px Fehler im Bild; die Kameras standen allein
+in der Höhe 38 cm auseinander). Darum prüft die Rechnung dreierlei und warnt, wenn eines nicht
+stimmt; der Schritt steht dann auf „wiederholen“:
+
+- Aus jedem zweiten Bild, einmal den geraden und einmal den ungeraden, muss derselbe Abstand
+  der Kameras herauskommen (auf 10 %).
+- Das Blatt muss überall im Raum gleich groß herauskommen (16. bis 84. Perzentil der Seite
+  höchstens 5 % auseinander).
+- Das Blatt muss in mindestens zwei Richtungen über 0,5 m getragen sein.
+
+Die Schwellen sind an künstlichen Daten gewählt (`tests/test_kalibrieren.py`), an keiner echten
+Aufnahme geprüft. Seit dem 20.12.2026 beginnt die Rechnung außerdem zweimal: einmal aus der
+Epipolargeometrie und einmal aus der Lage des Blatts vor jeder Kamera (bekannte Seitenlänge);
+es gilt die Lösung, zu der alle Punkte besser passen.
+
 ## Boden-Blatt
 
 Schritt „4 Boden“, nach der Lage; die Kameras dazwischen nicht bewegen. Der Schritt läuft 45 s
@@ -181,6 +214,28 @@ Hinweise:
 - Liegt das Boden-Blatt schon während des Schritts „Lage“ im Bild, wird es dort mitgerechnet,
   und der Boden ist danach schon erledigt.
 
+## Einstellungen je Kamera
+
+„je Kamera …“ neben „Belichtung“ im Hauptfenster. Gemeinsam bleiben Auflösung, Bildrate und
+Start: Daran hängen der Takt der Bilder und der Zuschnitt. Je Kamera wählbar ist nur, was die
+Kopplung nicht stört:
+
+| Feld | Wirkung | Kalibrierung danach |
+|---|---|---|
+| Belichtung (längste) | kürzer: weniger verwischt, mehr Verstärkung oder dunkler | gilt weiter |
+| Helligkeit (−2 bis +2 Blendenstufen) | heller oder dunkler als die Automatik des Handys | gilt weiter |
+| Verstärkung (ISO höchstens) | weniger Rauschen; was fehlt, bringt längere Belichtung | gilt weiter |
+| Fokus (gemerkter Wert des Orts) | von Hand statt gemessen | **Optik und Lage wiederholen** |
+
+„Übernehmen und einstellen“ merkt die Werte je Handy (Geräteliste, auch über das Ende des
+Programms) und stellt alle gewählten Kameras neu ein; die Spalte „zuletzt eingestellt“ zeigt,
+was das Handy danach meldet, mit der erreichten Helligkeit. Ein von Hand gesetzter Fokus zählt
+wie ein neu gemessener: Die Zeilen von Optik und Lage zeigen danach „Fokus seither neu
+gemessen: wiederholen“, und das Hauptfenster steht auf „gemerkten Wert nehmen“. Beim
+Kalibrieren gelten Helligkeit und Verstärkung der Kamera mit; die Belichtung geht dort immer
+von höchstens 5 ms aus. Helligkeit und Verstärkung brauchen die App ab dem Release nach
+v0.2.0; an keinem Handy geprüft (Stand 20.12.2026).
+
 ## Ergebnis
 
 Woran man ein gutes Ergebnis erkennt (Zeile des Schritts im Kalibrierfenster, ausführlich im
@@ -193,6 +248,7 @@ Protokoll des Hauptfensters):
 | Lage | „Fehler im Bild … px“ | unter 1 px |
 | Lage | „Seite des Codes …–… mm“ (Protokoll) | um 168 mm |
 | Lage | „Abstand cam01–cam02“ | wie mit dem Maßband gemessen |
+| Lage | keine Warnung „Die Lage ist unsicher“ | sonst Blatt durch mehr Raum tragen, mehr Licht |
 | Boden | „Ebene durch 3 Stellen“ | drei Stellen, keine Warnung |
 | Boden | „… m über dem Boden“ je Kamera (Protokoll) | wie die Höhe der Linse, gemessen |
 
@@ -253,7 +309,10 @@ bleiben, auch die Kalibrierdatei, die ihnen schon zugeordnet ist.
 | „Bodenblatt nirgends ruhig von zwei Kameras gesehen“ | Boden-Blatt näher an die Kameras legen, 3 s liegen lassen, zur Seite treten |
 | „Bodenblatt nur an … Stelle(n) oder in einer Linie“ | drei Stellen im Dreieck, weiter auseinander |
 | „Bodenblatt in keinem Bild von zwei Kameras zugleich gesehen“ | Boden-Blatt näher an die Kameras, zur Seite treten; steht „passen nicht zur Lage“ dabei: Lage wiederholen |
-| „Das Bodenblatt misst … mm statt 168“ | eine Kamera wurde seit der Lage bewegt: Lage wiederholen, dann Boden |
+| „Das Bodenblatt misst … mm statt 168“ | die Lage stimmt nicht (unsicher gerechnet, oder eine Kamera seither bewegt): Abstand der Kameras gegen das Maßband prüfen, Lage wiederholen, dann Boden |
+| „Die Lage ist unsicher, der Abstand der Kameras kann falsch sein“ | Lage-Blatt durch den ganzen Raum tragen, nah und fern, hoch und tief; prüfen, ob eine Vorschau dunkel ist (dann mehr Licht oder „je Kamera …“); danach den Abstand gegen das Maßband prüfen |
+| „… nur … % der gemessenen Helligkeit“ / Zustand „zu dunkel“ | der Sensor gleicht die kurze Belichtung nicht aus: mehr Licht, oder unter „je Kamera …“ länger belichten oder die Helligkeit anheben |
+| „belichtung_korrektur … gilt hier nicht“ | die App auf diesem Handy ist älter als die Einstellung: aktualisieren (`android/README.md`, „Aktualisieren“) |
 | Das große Bild bleibt schwarz, oder „kein Vorschaubild während der Aufnahme“ | alte App (Protokoll 1) auf diesem Handy: App aktualisieren; bis dahin das Blatt ohne Bild führen |
 | „kein Fokus gemerkt: erst Schritt 1“ | im Kalibrierfenster „1 Fokus“, „messen und merken“ |
 | „Erst die Optik von …“ / „Erst die Lage“ | die Schritte der Reihe nach |

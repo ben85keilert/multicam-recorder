@@ -42,10 +42,20 @@ class AblaufFehler(RuntimeError):
     pass
 
 
+class Abbruch(Exception):
+    """Ein Mensch hat abgebrochen. `stand` darf sie werfen: Jeder Aufruf von `stand` ist eine
+    Stelle, an der eine lange Aufgabe aufhören kann (Holen, Suchen in den Videos, vor dem Merken
+    eines Ergebnisses)."""
+
+    def __init__(self, text: str = "abgebrochen"):
+        super().__init__(text)
+
+
 def _still(text: str, anteil: float | None = None) -> None:
     """Ersatz für `stand`, wenn niemand zusieht."""
 
 
+# Wirft `stand` einen `Abbruch`, hört die Aufgabe dort auf (siehe Abbruch).
 # `melden(text)` nimmt, was im Protokoll stehen bleibt. `stand(text, anteil)` nimmt, was gerade
 # geschieht und gleich wieder überholt ist (Bild 300 von 1800); `anteil` 0…1 oder None, wenn
 # sich kein Anteil nennen lässt. `stand` wird oft gerufen, auch aus mehreren Fäden zugleich.
@@ -120,11 +130,35 @@ class Sitzung:
         aufnahme_id = self.aufnahme_id
         return _alle(self.kameras, lambda k: k.stoppen(aufnahme_id))
 
+    def verwerfen(self, melden=print) -> None:
+        """Beendet die Aufnahme, falls sie noch läuft, und löscht sie auf den Geräten, ohne sie zu
+        holen. Was schon im Ordner der Aufnahme liegt, räumt der Aufrufer weg."""
+        if self.aufnahme_id is None:
+            return
+        aufnahme_id = self.aufnahme_id
+
+        def je_kamera(k: Kamera) -> None:
+            try:
+                k.stoppen(aufnahme_id)
+            except Exception:  # noqa: BLE001 — war schon gestoppt, oder der Start kam nie an
+                pass
+            k.aufraeumen(aufnahme_id)
+
+        for k in self.kameras:
+            r = _alle([k], je_kamera)[k.schluessel()]
+            if isinstance(r, Exception):
+                melden(f"{k.name}: verwerfen: {r}")
+        self.aufnahme_id = None
+
     def einsammeln(self, auf_geraet_loeschen: bool = True, zuschneiden: bool = True,
-                   melden=print, stand=_still, zuordnen: bool = True) -> dict:
+                   melden=print, stand=_still, zuordnen: bool = True,
+                   ohne_zuschnitt: threading.Event | None = None) -> dict:
         """Holt alle Dateien, prüft, schneidet zu und schreibt aufnahme.json. Gibt deren Inhalt zurück.
         `zuordnen=False`: der Aufnahme keine Lage ihres Orts geben (Aufnahmen, aus denen die
-        Kalibrierung erst gerechnet wird)."""
+        Kalibrierung erst gerechnet wird). `ohne_zuschnitt`: einmal gesetzt, entfällt der Zuschnitt
+        oder bricht ab; die Rohvideos und aufnahme.json bleiben, alles Übrige läuft zu Ende.
+        Wirft `stand` beim Holen einen `Abbruch`, kommt er hier heraus: Dann ist nichts gelöscht
+        und nichts geschrieben, der Aufrufer verwirft (`verwerfen`) und räumt den Ordner weg."""
         if self.aufnahme_id is None:
             raise AblaufFehler("keine Aufnahme")
         aufnahme_id = self.aufnahme_id
@@ -154,6 +188,9 @@ class Sitzung:
 
         stand("Videos holen")
         ergebnisse = _alle(self.kameras, holen)
+        for e in ergebnisse.values():
+            if isinstance(e, Abbruch):
+                raise e
         bericht: dict = {
             "aufnahme_id": aufnahme_id,
             "ort": self.ort,
@@ -186,7 +223,11 @@ class Sitzung:
                     zeiten[name] = e.zeiten_ns
             bericht["kameras"].append(eintrag)
 
-        if zuschneiden and len(zeiten) >= 1 and len(zeiten) == len(self.kameras):
+        entfaellt = ohne_zuschnitt is not None and ohne_zuschnitt.is_set()
+        if zuschneiden and entfaellt:
+            bericht["zuschnitt"] = {"fehler": "abgebrochen"}
+            melden("Zuschnitt abgebrochen: Die Rohvideos liegen in roh/.")
+        elif zuschneiden and len(zeiten) >= 1 and len(zeiten) == len(self.kameras):
             try:
                 plan = zuschnitt.planen(zeiten, self.einstellung.bildrate)
                 videos = ordner / "videos"
@@ -195,6 +236,8 @@ class Sitzung:
                     melden(f"{name}: zuschneiden ({plan.bilder} Bilder) …")
 
                     def fortschritt(bilder: int, gesamt: int, name=name, nummer=nummer) -> None:
+                        if ohne_zuschnitt is not None and ohne_zuschnitt.is_set():
+                            raise Abbruch()
                         stand(f"zuschneiden: {name} ({nummer + 1} von {len(plan.auswahl)}), "
                               f"Bild {bilder} von {gesamt}",
                               (nummer + bilder / max(1, gesamt)) / len(plan.auswahl))
@@ -204,9 +247,14 @@ class Sitzung:
                 bericht["zuschnitt"] = plan.als_dict()
                 bericht["pose2sim"] = {"frame_rate": self.einstellung.bildrate,
                                        "hinweis": "Config.toml: frame_rate fest eintragen statt 'auto'"}
-            except (ValueError, RuntimeError) as fehler:
+            except (ValueError, RuntimeError, Abbruch) as fehler:
+                if ohne_zuschnitt is not None and ohne_zuschnitt.is_set():
+                    fehler = Abbruch()      # ffmpeg meldet das abgeschnittene Ende sonst als eigenen Fehler
+                elif isinstance(fehler, Abbruch):
+                    raise
                 bericht["zuschnitt"] = {"fehler": str(fehler)}
-                melden(f"Zuschnitt: {fehler}")
+                melden("Zuschnitt abgebrochen: Die Rohvideos liegen in roh/." if isinstance(fehler, Abbruch)
+                       else f"Zuschnitt: {fehler}")
                 shutil.rmtree(ordner / "videos", ignore_errors=True)
         elif zuschneiden:
             bericht["zuschnitt"] = {"fehler": "nicht alle Kameras haben geliefert"}

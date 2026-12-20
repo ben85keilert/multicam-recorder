@@ -140,6 +140,17 @@ Kamera). Formate laut `ffmpeg -f v4l2 -list_formats all`: MJPEG und YUYV, höchs
   ohne Blatt im Bild Fehler, die Lage bleibt. Stand überholt bei anderer Auflösung, neu gemessenem
   Fokus, neu gerechneter Optik. Orte löschen: nicht während der Aufnahme, Aufnahmen bleiben;
   Aufnahme ohne Kalibrierung geht wie zuvor.
+- Nach der ersten Probe von Lage und Boden an Handys (20.12.2026, misslungen: `android/README.md`,
+  Prüfliste 15): Die Lage beginnt zweimal (Epipolargeometrie und Lage des Blatts vor jeder
+  Kamera) und nimmt die bessere Lösung; aus jedem zweiten oder dritten Bild einer guten
+  künstlichen Aufnahme kommt derselbe Abstand heraus, vorher einmal 0,45 m statt 2,02 m. Ein
+  Blatt, das nur an einem Fleck gesehen wurde, gibt die Warnung „Die Lage ist unsicher“
+  (`tests/test_kalibrieren.py`). Abbrechen eines Schritts während Aufnahme, Holen und Rechnung
+  und des Zuschnitts im Hauptfenster; eine Attrappe mit schwachem Sensor bekommt beim
+  Kalibrieren allein eine längere Belichtung (`tests/test_kalibrierfenster.py`,
+  `tests/test_ablauf.py`). Einstellungen je Kamera (Belichtung, Helligkeit, Verstärkung, Fokus)
+  über das Fenster, gemerkt in der Geräteliste (`tests/test_kamerafenster.py`); in der App die
+  Wahl von Belichtung, ISO und Boost als eigene Funktion (`BelichtungTest`, JVM).
 - Blätter schneller suchen (20.12.2026, `kalibrieren.CodeSuche`): Für Lage und Boden wird zuerst um
   die letzte Fundstelle gesucht, im ganzen Bild nur, wenn dort nichts ist, und jedes 15. Bild,
   solange nur eines der beiden Blätter gefunden ist. Mit gezeichneten Bildern (540 × 960,

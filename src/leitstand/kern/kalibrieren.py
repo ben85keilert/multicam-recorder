@@ -76,6 +76,9 @@ class KalibrierFehler(Exception):
 
 # ---------------------------------------------------------------- Erkennen
 
+SEITE_SCHWANKT = 0.05   # Lage: so weit dürfen 16. und 84. Perzentil der gemessenen Seite des Blatts auseinander liegen
+ABSTAND_SCHWANKT = 0.1  # Lage: so weit darf der Abstand zweier Kameras aus je der Hälfte der Bilder vom ganzen abweichen
+RAUM_MINDESTENS_M = 0.5  # Lage: so weit muss das Blatt in mindestens zwei Richtungen getragen sein
 MINDEST_ECKEN = 8       # weniger Ecken in einem Bild: zählt nicht für die Optik
 
 
@@ -400,23 +403,83 @@ def _streuung(werte: np.ndarray) -> dict:
             "p84": round(float(np.percentile(werte, 84)), 2)}
 
 
-def _paar(a: Spur, b: Spur, mindestens: int = 30) -> dict | None:
-    """Lage von `b` gegen `a` (x_b = R · x_a + t, in m) und was dabei im Raum gemessen wurde."""
+# Ecken des Blatts in seiner eigenen Ebene, in der Reihenfolge der erkannten Ecken (ab oben links
+# im Uhrzeigersinn), wie cv2.SOLVEPNP_IPPE_SQUARE sie verlangt
+_BLATT = np.array([[-1, 1, 0], [1, 1, 0], [1, -1, 0], [-1, -1, 0]], np.float64) * CODE_M / 2
+
+
+def _aus_blatt(pa: np.ndarray, pb: np.ndarray, hoechstens: int = 40):
+    """Ein Anfang für die Lage von b gegen a, der nicht von der Epipolargeometrie abhängt: Jedes
+    Bild des Blatts gibt für sich die Lage des Blatts vor jeder Kamera (bekannte Seitenlänge), und
+    damit die Lage der Kameras zueinander. Ein einzelnes Bild ist ungenau und zweideutig (ein
+    flaches Quadrat kippt nach vorn oder hinten); genommen wird der Vorschlag, zu dem alle Punkte
+    am besten passen. Gibt (R, t) oder None zurück."""
+    if len(pa) == 0:
+        return None
+    x1, x2 = pa.reshape(-1, 2), pb.reshape(-1, 2)
+    jeder = max(1, len(x1) // 2000)
+    x1, x2 = x1[::jeder], x2[::jeder]
+
+    def lagen(ecken):
+        try:
+            _, rs, ts, _ = cv2.solvePnPGeneric(_BLATT, ecken.reshape(4, 1, 2).astype(np.float64), np.eye(3), None,
+                                               flags=cv2.SOLVEPNP_IPPE_SQUARE)
+        except cv2.error:
+            return []
+        return [(cv2.Rodrigues(r)[0], np.asarray(v, np.float64).flatten()) for r, v in zip(rs, ts)]
+
+    beste = None
+    for nr in np.unique(np.linspace(0, len(pa) - 1, min(len(pa), hoechstens)).astype(int)):
+        for Ra, ta in lagen(pa[nr]):
+            for Rb, tb in lagen(pb[nr]):
+                R = Rb @ Ra.T
+                v = tb - R @ ta
+                if np.linalg.norm(v) < 1e-9:
+                    continue
+                wert = float(np.median(np.abs(_sampson(R, v / np.linalg.norm(v), x1, x2))))
+                if beste is None or wert < beste[0]:
+                    beste = (wert, R, v)
+    return None if beste is None else (beste[1], beste[2])
+
+
+def _paar(a: Spur, b: Spur, mindestens: int = 30, teil: tuple[int, int] | None = None) -> dict | None:
+    """Lage von `b` gegen `a` (x_b = R · x_a + t, in m) und was dabei im Raum gemessen wurde.
+    `teil` = (erstes, jedes): nur jedes soundsovielte gemeinsame Bild (Gegenprobe in `lage_rechnen`)."""
     pa, pb, nummern, bilder = _gleichzeitig(a, b)
+    if teil is not None:
+        pa, pb, nummern, bilder = (x[teil[0]::teil[1]] for x in (pa, pb, nummern, bilder))
     if len(pa) < mindestens:
         return None
     f = (a.optik.f + b.optik.f) / 2
     x1, x2 = pa.reshape(-1, 2), pb.reshape(-1, 2)
+    # Zwei Anfänge, weil jeder für sich danebenliegen kann: die Epipolargeometrie (mit Zufall
+    # gewählte Punkte; an künstlichen Daten kam am 20.12.2026 aus der Hälfte guter Bilder einmal
+    # 0,45 m statt 2,02 m heraus, bei 0,39 px Fehler im Bild) und die Lage des Blatts vor jeder
+    # Kamera (`_aus_blatt`). Beide werden verfeinert; es gilt der, zu dem alle Punkte besser passen.
+    anfaenge = []
     E, maske = cv2.findEssentialMat(x1, x2, np.eye(3), method=cv2.RANSAC, prob=0.999, threshold=2.0 / f)
-    if E is None or E.shape != (3, 3):
-        raise KalibrierFehler(f"{a.name}–{b.name}: keine Lage gefunden (Blatt zu wenig bewegt?)")
-    _, R, t, _ = cv2.recoverPose(E, x1, x2, np.eye(3), mask=maske)
-    t = t.flatten()
-    for grenze in (4.0, 3.0):                                   # stimmige Punkte, zweimal neu gewählt
-        stimmig = np.abs(_sampson(R, t / np.linalg.norm(t), x1, x2)) * f < grenze
-        if stimmig.sum() < 4 * mindestens // 2:
-            raise KalibrierFehler(f"{a.name}–{b.name}: zu wenige stimmige Punkte ({int(stimmig.sum())})")
-        R, t = _verfeinern(R, t, x1[stimmig], x2[stimmig])
+    if E is not None and E.shape == (3, 3):
+        _, R, t, _ = cv2.recoverPose(E, x1, x2, np.eye(3), mask=maske)
+        anfaenge.append((R, t.flatten()))
+    if (blatt := _aus_blatt(pa, pb)) is not None:
+        anfaenge.append(blatt)
+    beste, grund = None, KalibrierFehler(f"{a.name}–{b.name}: keine Lage gefunden (Blatt zu wenig bewegt?)")
+    for R, t in anfaenge:
+        try:
+            for grenze in (4.0, 3.0):                           # stimmige Punkte, zweimal neu gewählt
+                stimmig = np.abs(_sampson(R, t / np.linalg.norm(t), x1, x2)) * f < grenze
+                if stimmig.sum() < 4 * mindestens // 2:
+                    raise KalibrierFehler(f"{a.name}–{b.name}: zu wenige stimmige Punkte ({int(stimmig.sum())})")
+                R, t = _verfeinern(R, t, x1[stimmig], x2[stimmig])
+        except KalibrierFehler as fehler:
+            grund = fehler
+            continue
+        wert = float(np.median(np.abs(_sampson(R, t, x1, x2))))
+        if beste is None or wert < beste[0]:
+            beste = (wert, R, t)
+    if beste is None:
+        raise grund
+    _, R, t = beste
     stimmig = (np.abs(_sampson(R, t, x1, x2)) * f < 3.0).reshape(-1, 4).all(axis=1)
     X = _dreieck(R, t, x1, x2).reshape(-1, 4, 3)
     vorn = (X[:, :, 2] > 0).all(axis=1) & ((X @ R.T + t)[:, :, 2] > 0).all(axis=1)
@@ -544,6 +607,37 @@ def lage_rechnen(spuren: list[Spur]) -> Lage:
         if p["bericht"]["fehler_px"]["median"] > 1.5:
             warnungen.append(f"{k[0]}–{k[1]}: Fehler im Bild {p['bericht']['fehler_px']['median']} px "
                              "(gut ist unter 1): Optik prüfen, Blatt langsamer tragen")
+    # Der Fehler im Bild bleibt auch bei einer falschen Lage klein, wenn das Blatt nur an einem
+    # Fleck gesehen wurde (eigene Rechnung an künstlichen Daten, 20.12.2026: 0,13 m statt 0,52 m
+    # bei 0,24 px). Zwei Zeichen dafür: Das Blatt misst je nach Stelle verschieden, und der Raum,
+    # den es durchmessen hat, ist klein.
+    unsicher: list[str] = []
+    for k in benutzt:
+        # Gegenprobe: dieselbe Rechnung aus jedem zweiten Bild, einmal den geraden, einmal den
+        # ungeraden. Trägt die Aufnahme die Lage, kommt beide Male derselbe Abstand heraus.
+        ganz, haelften = float(np.linalg.norm(paare[k]["t"])), []
+        for erstes in (0, 1):
+            try:
+                h = _paar(je_name[k[0]], je_name[k[1]], 15, (erstes, 2))
+            except KalibrierFehler:
+                h = None
+            haelften.append(float(np.linalg.norm(h["t"])) if h else float("nan"))
+        if not all(abs(h / ganz - 1) <= ABSTAND_SCHWANKT for h in haelften):
+            unsicher.append(f"{k[0]}–{k[1]}: Der Abstand kommt aus zwei Hälften der Bilder verschieden heraus ("
+                            + " und ".join("nichts" if np.isnan(h) else f"{h:.2f} m" for h in haelften)
+                            + f", aus allen {ganz:.2f} m)")
+        seite = paare[k]["bericht"]["seite_mm"]
+        if (seite["p84"] - seite["p16"]) / tafel.CODE_MM > SEITE_SCHWANKT:
+            unsicher.append(f"{k[0]}–{k[1]}: Das Blatt misst je nach Stelle {seite['p16']:g}–{seite['p84']:g} mm "
+                            f"(Soll {tafel.CODE_MM:g})")
+    weite = sorted(float(np.ptp(getragen[:, i])) for i in range(3)) if len(getragen) else [0.0, 0.0, 0.0]
+    if weite[1] < RAUM_MINDESTENS_M:
+        unsicher.append("Beide Kameras haben das Blatt zugleich nur in einem kleinen Bereich gesehen ("
+                        + " × ".join(f"{w:.1f}" for w in reversed(weite)) + " m)")
+    if unsicher:
+        warnungen.append("Die Lage ist unsicher, der Abstand der Kameras kann falsch sein: " + "; ".join(unsicher)
+                         + ". Das Blatt durch den ganzen Raum tragen, nah und fern, hoch und tief, bei genug "
+                         "Licht; danach den Abstand der Kameras gegen das Maßband prüfen")
     bericht = {
         "bezug": bezug,
         "kameras": {n: {"ort_m": [round(float(v), 3) for v in -R.T @ t],
@@ -553,6 +647,7 @@ def lage_rechnen(spuren: list[Spur]) -> Lage:
                       for a, b in itertools.combinations(sorted(welt), 2)},
         "paare": [p["bericht"] | {"benutzt": k in benutzt} for k, p in paare.items()],
         "boden": boden,
+        "unsicher": unsicher,
         "raum_m": ({achse: [round(float(getragen[:, i].min()), 2), round(float(getragen[:, i].max()), 2)]
                     for i, achse in enumerate("xyz")} if len(getragen) else None),
         "warnungen": warnungen,
@@ -638,6 +733,8 @@ def optik_aus_aufnahme(ordner: Path, melden=print, stand=None) -> dict[str, Opti
             melden(f"{kamera['name']} ({kamera['geraet']['name']}): {f}")
             continue
         schluessel = _schluessel(kamera, (optik.breite, optik.hoehe))
+        if stand is not None:
+            stand(f"{kamera['name']}: Optik merken", None)      # letzte Stelle zum Abbrechen
         optik_merken(ablage, schluessel, optik, kamera.get("einstellung", {}).get("fokus_dioptrien"),
                      bericht["aufnahme_id"])
         ergebnis[kamera["name"]] = optik
@@ -688,7 +785,8 @@ def _kurzbericht(b: dict) -> dict:
     """Was `stand` von einer Lage zeigt; liegt mit der Lage beim Ort."""
     benutzt = [p["fehler_px"]["median"] for p in b["paare"] if p.get("benutzt")]
     return {"fehler_px": max(benutzt) if benutzt else None, "abstand_m": b["abstand_m"],
-            "boden": b["boden"], "warnungen": b["warnungen"]}
+            "boden": b["boden"], "unsicher": b.get("unsicher", []), "raum_m": b.get("raum_m"),
+            "warnungen": b["warnungen"]}
 
 
 def lage_aus_aufnahme(ordner: Path, melden=print, stand=None) -> Lage:
@@ -716,6 +814,8 @@ def lage_aus_aufnahme(ordner: Path, melden=print, stand=None) -> Lage:
     if stand is not None:
         stand("Lage der Kameras rechnen", None)
     lage = lage_rechnen(spuren)
+    if stand is not None:
+        stand("Lage merken", None)      # letzte Stelle zum Abbrechen
     lage.bericht["warnungen"] += hinweise
     lage.bericht["aufnahme"] = bericht["aufnahme_id"]
     ziel = ordner / "calibration"
@@ -818,7 +918,11 @@ def boden_aus_aufnahme(ordner: Path, melden=print, stand=None) -> dict:
     for s in spuren:
         gesehen = sum(tafel.CODE_BODEN in je for je in s.codes.values())
         melden(f"{s.name}: Bodenblatt in {gesehen} von {len(s.zeiten_ns)} Bildern erkannt")
+    if stand is not None:
+        stand("Boden rechnen", None)
     Rw, null, boden, warnungen = boden_rechnen(spuren, posen)
+    if stand is not None:
+        stand("Boden merken", None)     # letzte Stelle zum Abbrechen
     for e in lage["kameras"].values():                  # alle Kameras der Lage, auch die hier nicht dabei waren
         R, t = np.array(e["R"], np.float64), np.array(e["t"], np.float64)
         e["R"], e["t"] = (R @ Rw.T).tolist(), (R @ null + t).tolist()
@@ -932,13 +1036,19 @@ def stand(platz: Path, kameras: dict[str, str], groesse: tuple[int, int] | None 
             maengel.append(f"Fokus von {name} seither neu gemessen")
     if (b.get("fehler_px") or 0) > 1.5:
         maengel.append("Fehler im Bild über 1,5 px")
+    if b.get("unsicher"):
+        maengel.append("unsicher (Blatt nur in einem kleinen Bereich gesehen, oder sein Maß schwankt)")
     teile = [f"Fehler im Bild {b['fehler_px']:.2f} px"] if b.get("fehler_px") is not None else []
     teile += [f"Abstand {paar} {wert:.2f} m" for paar, wert in (b.get("abstand_m") or {}).items()]
     teile.append(datum_text(e.get("gerechnet")))
     lage = Schritt("warnung" if maengel else "gut",
                    ", ".join(teile) + (f" — {', '.join(maengel)}: wiederholen" if maengel else ""))
     boden = b.get("boden") or {}
-    if boden.get("art") == "ebene":
+    if boden.get("seite_mm") and abs(boden["seite_mm"] / tafel.CODE_MM - 1) > 0.05:
+        boden = Schritt("warnung", f"Das Bodenblatt misst {boden['seite_mm']:g} mm statt {tafel.CODE_MM:g}: Die "
+                                   "Lage passt nicht (unsicher gerechnet, oder eine Kamera bewegt) — erst "
+                                   "die Lage: wiederholen")
+    elif boden.get("art") == "ebene":
         boden = Schritt("gut", f"Ebene durch {boden['stellen']} Stellen"
                         + (f", eben auf {boden['eben_mm']} mm" if "eben_mm" in boden else ""))
     elif boden.get("art") == "ein_blatt":

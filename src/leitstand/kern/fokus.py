@@ -44,3 +44,15 @@ def merken(ziel: Path, schluessel: str, ist: dict, kalibrierung: str | None = No
     Path(ziel).mkdir(parents=True, exist_ok=True)
     (Path(ziel) / DATEI).write_text(json.dumps(alle, ensure_ascii=False, indent=2), encoding="utf-8")
     return alle[schluessel]["fokus_dioptrien"]
+
+
+def setzen(ziel: Path, schluessel: str, wert: float, kalibrierung: str | None = None) -> float:
+    """Merkt einen von Hand gewählten Fokus. Wie ein neu gemessener: Optik und Lage, die mit
+    einem anderen Wert gerechnet sind, gelten danach als überholt (kalibrieren.stand)."""
+    alle = laden(ziel)
+    alle[schluessel] = {"fokus_dioptrien": float(wert),
+                        "fokus_kalibrierung": kalibrierung or alle.get(schluessel, {}).get("fokus_kalibrierung", "?"),
+                        "gemessen": dt.datetime.now().isoformat(timespec="seconds"), "von_hand": True}
+    Path(ziel).mkdir(parents=True, exist_ok=True)
+    (Path(ziel) / DATEI).write_text(json.dumps(alle, ensure_ascii=False, indent=2), encoding="utf-8")
+    return alle[schluessel]["fokus_dioptrien"]

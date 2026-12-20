@@ -356,6 +356,9 @@ class WebcamKamera(Kamera):
         ok, daten = cv2.imencode(".jpg", klein, [cv2.IMWRITE_JPEG_QUALITY, 70])
         return daten.tobytes() if ok else None
 
+    def aufraeumen(self, aufnahme_id: str) -> None:
+        self._arbeitsvideo(aufnahme_id).unlink(missing_ok=True)     # liegt nur noch da, wenn nicht eingesammelt
+
     def einsammeln(self, aufnahme_id: str, ziel_video: Path, fortschritt=None) -> Ergebnis:
         if self._fehler:
             raise RuntimeError(self._fehler)

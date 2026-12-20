@@ -14,15 +14,29 @@ Handy lehnt die Vorschau neben dem Video ab), sagt das Fenster es vorher und fü
 ohne Bild: Die Optik läuft dann `OPTIK_BLIND_S`, das große Bild bleibt zu.
 
 **Stand 20.12.2026:** mit Attrappen und gezeichneten Videos geprüft
-(`tests/test_kalibrierfenster.py`). An Handys ist nur der Schritt Optik gelaufen (Ben,
-20.12.2026, Pixel 10 mit Protokoll 2 und Xiaomi 21081111RG mit der alten App; Befund in
-`android/README.md`, Prüfliste 14). Dauer und Schwellen unten sind Vorgaben aus
-`docs/kalibrieren.md`, keine Messwerte.
+(`tests/test_kalibrierfenster.py`). An Handys (Ben, 20.12.2026, Pixel 10 und Xiaomi 21081111RG):
+Optik gelaufen, Lage und Boden misslungen (Befund in `android/README.md`, Prüfliste 14 und 15);
+Abbrechen und das Nachregeln der Belichtung sind dort noch nicht gelaufen. Dauer und Schwellen
+unten sind Vorgaben aus `docs/kalibrieren.md`, keine Messwerte.
+
+Belichtung: Alle Kameras gehen von höchstens 5 ms aus (`BELICHTUNG_NS`). Meldet ein Handy danach
+weniger als `HELL_GENUG` der Helligkeit, die seine Automatik gemessen hatte (Antwort `helligkeit`,
+App ab `belichtung_korrektur`), bekommt nur dieses Handy eine längere Belichtung, so lang wie
+nötig und höchstens `NACHREGELN_BIS_NS` (Ben, 20.12.2026: Das Xiaomi war bei 5 ms zu dunkel, das
+Blatt wurde dort kaum erkannt, die Lage kam falsch heraus). Länger belichtet verwischt das bewegte
+Blatt mehr; die Grenze ist eine Vorgabe, an keinem Handy gemessen.
+
+„Abbrechen“ geht in jedem Teil eines Schritts: Die kurze Aufnahme wird auf den Handys gelöscht,
+nichts gerechnet oder gemerkt, der bisherige Stand des Orts gilt weiter. Eine Rechnung hört an
+der nächsten Stelle auf, an der sie ihren Stand meldet (kern/ablauf.py, `Abbruch`); die Optik
+selbst (`cv2.calibrateCamera`) läuft bis dahin zu Ende.
 """
 
 from __future__ import annotations
 
+import math
 import shutil
+import threading
 import time
 from pathlib import Path
 
@@ -33,9 +47,11 @@ from PySide6.QtWidgets import (
 
 from ..kern import fokus as fokus_ablage
 from ..kern import kalibrieren, kalibrierhilfe, orte, tafel
-from ..kern.ablauf import Sitzung, neue_aufnahme_id
+from ..kern.ablauf import Abbruch, Sitzung, neue_aufnahme_id
+from .kamerafenster import HELL_GENUG
 
 BELICHTUNG_NS = 5_000_000       # höchstens so lange belichten, wie „kurz“ im Hauptfenster
+NACHREGELN_BIS_NS = 20_000_000  # … außer das Bild einer Kamera bliebe zu dunkel: dann nur dort bis hierher
 OPTIK_ABDECKUNG = 0.8           # Anteil der Felder im Vorschaubild, ab dem die Optik von selbst endet
 OPTIK_FRUEHESTENS_S = 30        # … aber nicht vorher: Das Kippen der Tafel zählt die Abdeckung nicht mit
 OPTIK_HOECHSTENS_S = 90
@@ -87,12 +103,17 @@ class Kalibrierfenster(QWidget):
         self.k_beenden.setToolTip("Beendet die laufende Aufnahme des Schritts gleich. Lage und Boden "
                                   "enden sonst nach ihrer Zeit, die Optik bei genug Abdeckung.")
         self.k_beenden.clicked.connect(self.beenden)
+        self.k_abbrechen = QPushButton("✕ Abbrechen")
+        self.k_abbrechen.setToolTip("Bricht den laufenden Schritt ab, auch während gerechnet wird: Die kurze "
+                                    "Aufnahme wird verworfen, nichts gemerkt; was vorher gerechnet war, gilt weiter.")
+        self.k_abbrechen.clicked.connect(self.abbrechen)
         self.behalten = QCheckBox("Videos der Schritte behalten")
         self.behalten.setToolTip("Sonst wird die kurze Aufnahme eines Schritts nach dem Rechnen gelöscht, "
                                  "auch wenn die Rechnung scheitert. Behalten hilft, wenn ein Schritt "
                                  "nicht gelingt: Die Aufnahme liegt dann als …_kal_… in der Ablage.")
         unten = QHBoxLayout()
         unten.addWidget(self.k_beenden)
+        unten.addWidget(self.k_abbrechen)
         unten.addWidget(self.behalten)
         unten.addStretch(1)
         spalte = QVBoxLayout(self)
@@ -194,7 +215,8 @@ class Kalibrierfenster(QWidget):
         frei = s is None and not self.f.laeuft and not self.f._beschaeftigt
         for knopf in self.knoepfe.values():
             knopf.setEnabled(frei)
-        self.k_beenden.setEnabled(s is not None and s["phase"] == "aufnahme")
+        self.k_beenden.setEnabled(s is not None and s["phase"] == "aufnahme" and not s["abbruch"].is_set())
+        self.k_abbrechen.setEnabled(s is not None and not s["abbruch"].is_set())
         if s is None or s["phase"] != "aufnahme":
             return
         seit = max(0.0, time.monotonic() - s["beginn"])
@@ -334,16 +356,24 @@ class Kalibrierfenster(QWidget):
         e.fokus = "fest"
         e.fokus_werte = fokus_ablage.werte(orte.ordner(ziel, ort))
         e.belichtung_max_ns = min(e.belichtung_max_ns or BELICHTUNG_NS, BELICHTUNG_NS)
+        e.je_kamera = {}
+        for k in alle:      # das Eigene der Kamera gilt auch hier, die Belichtung aber nie länger als für alle
+            eigen = f.eigenes(k.schluessel())
+            eigen["belichtung_max_ns"] = min(eigen.get("belichtung_max_ns") or e.belichtung_max_ns, e.belichtung_max_ns)
+            e.je_kamera[k.schluessel()] = eigen
         marke = (ort, e.breite, e.hoehe, e.bildrate, e.bitrate, e.ruhe_nach_s,
-                 tuple(sorted(k.schluessel() for k in alle)), tuple(sorted(e.fokus_werte.items())))
+                 tuple(sorted(k.schluessel() for k in alle)), tuple(sorted(e.fokus_werte.items())),
+                 tuple(sorted((s, tuple(sorted(eigen.items()))) for s, eigen in e.je_kamera.items())))
         neu_einstellen = not (f._fuer_kalibrierung and self._eingestellt == marke
                               and not any(k.schluessel() in f._neu_einstellen for k in alle))
         titel = TITEL[art] + (f" {kameras[0].name}" if art == "optik" else "")
         aufnahme_id = f"{neue_aufnahme_id()}_kal_{art}"
         sitzung = Sitzung(ziel, kameras, ort=ort)
         sitzung.einstellung = e
-        self.schritt = {"art": art, "phase": "start", "titel": titel, "sitzung": sitzung}
+        self.schritt = s = {"art": art, "phase": "start", "titel": titel, "sitzung": sitzung,
+                            "abbruch": threading.Event()}
         self._tick()
+        f._knoepfe()
         f.abschnitt(f"Kalibrieren: {titel}")
         f.melden(f"Ort „{ort}“, kurze Aufnahme {aufnahme_id}"
                  + (", vorher einstellen: gemerkter Fokus, Belichtung höchstens "
@@ -352,29 +382,69 @@ class Kalibrierfenster(QWidget):
 
         def gescheitert(text: str) -> None:
             self.schritt, self._eingestellt = None, None
+            f._knoepfe()
             self._sagen(f"{titel}: Fehler beim Start: {text.splitlines()[0]}")
 
         def los() -> None:
+            if s["abbruch"].is_set():       # abgebrochen, bevor die Aufnahme begonnen hat
+                self.schritt = None
+                f._knoepfe()
+                self._sagen(f"{titel}: abgebrochen, bevor die Aufnahme begonnen hat.")
+                return
             f._hintergrund(lambda: sitzung.starten(aufnahme_id, stand=f._stand_senden),
                            fertig=lambda _id: self._laeuft(), fehler=gescheitert,
                            was=f"Kalibrieren: {titel} starten", ablauf=True)
 
+        def einstellen(kameras: list, fertig) -> None:
+            f._hintergrund(lambda: Sitzung(ziel, kameras, ort=ort).einstellen(
+                e, melden=f._melde, stand=f._stand_senden), fertig=fertig, fehler=gescheitert,
+                was=f"Kalibrieren: für {titel} einstellen", ablauf=True)
+
         def eingestellt(ergebnis) -> None:
-            if f.eingestellt_zeigen(alle, ergebnis, ort, fuer_kalibrierung=True):
+            if not f.eingestellt_zeigen(alle, ergebnis, ort, fuer_kalibrierung=True):
+                gescheitert("Einstellen ist nicht bei allen Kameras gelungen")
+                return
+            # Zu dunkel bei kurzer Belichtung: nur diese Kamera länger belichten, so lang wie nötig
+            bis = min(NACHREGELN_BIS_NS, 900_000_000 // e.bildrate)
+            dunkel = {}
+            for k in alle:
+                hell, grenze = ergebnis[k.schluessel()].get("helligkeit"), e.fuer(k.schluessel())["belichtung_max_ns"]
+                if isinstance(hell, (int, float)) and 0 < hell < HELL_GENUG and grenze and grenze < bis:
+                    dunkel[k.schluessel()] = (k, hell, min(bis, math.ceil(grenze / hell / 1e6) * 1_000_000))
+            if not dunkel or s["abbruch"].is_set():
                 self._eingestellt = marke
                 los()
-            else:
-                gescheitert("Einstellen ist nicht bei allen Kameras gelungen")
+                return
+            for k, hell, neu in dunkel.values():
+                f.melden(f"{k.name}: bei {e.fuer(k.schluessel())['belichtung_max_ns'] / 1e6:g} ms nur {hell:.0%} der "
+                         f"gemessenen Helligkeit; nur diese Kamera belichtet jetzt bis {neu / 1e6:g} ms. Das Blatt "
+                         "dort langsamer bewegen; mehr Licht hilft.")
+                e.je_kamera[k.schluessel()]["belichtung_max_ns"] = neu
+
+            def nachgeregelt(zweites) -> None:
+                if not f.eingestellt_zeigen([k for k, _, _ in dunkel.values()], zweites, ort, fuer_kalibrierung=True):
+                    gescheitert("Einstellen ist nicht bei allen Kameras gelungen")
+                    return
+                for k, _, neu in dunkel.values():
+                    hell = zweites[k.schluessel()].get("helligkeit")
+                    if isinstance(hell, (int, float)) and hell < HELL_GENUG:
+                        f.melden(f"{k.name}: bleibt auch bei {neu / 1e6:g} ms zu dunkel ({hell:.0%}): Das Blatt wird "
+                                 "dort schlechter erkannt. Mehr Licht, oder unter „je Kamera …“ die Helligkeit anheben.")
+                self._eingestellt = marke
+                los()
+
+            einstellen([k for k, _, _ in dunkel.values()], nachgeregelt)
 
         if neu_einstellen:
-            f._hintergrund(lambda: Sitzung(ziel, alle, ort=ort).einstellen(
-                e, melden=f._melde, stand=f._stand_senden), fertig=eingestellt, fehler=gescheitert,
-                was=f"Kalibrieren: für {titel} einstellen", ablauf=True)
+            einstellen(alle, eingestellt)
         else:
             los()
 
     def _laeuft(self) -> None:
         f, s = self.f, self.schritt
+        if s["abbruch"].is_set():       # abgebrochen, während der Start unterwegs war
+            self._verwerfen()
+            return
         f.laeuft = True
         f._aufnahme_seit = time.monotonic()
         f._knoepfe()
@@ -397,12 +467,58 @@ class Kalibrierfenster(QWidget):
         f.melden("Aufnahme läuft (Start in 2 s).")
         self._tick()
 
+    def _ende(self, sitzung) -> None:
+        self.schritt = None
+        for k in sitzung.kameras:
+            self.f._zustand(k.schluessel(), "eingestellt")
+        self.f._knoepfe()
+        self.f.kalibrierung_zeigen()
+        self.auffrischen()
+
+    def abbrechen(self) -> None:
+        """Bricht den laufenden Schritt ab: Die Aufnahme wird verworfen, nichts gerechnet oder gemerkt."""
+        s = self.schritt
+        if s is None or s["abbruch"].is_set():
+            return
+        s["abbruch"].set()
+        self.f.melden(f"{s['titel']}: Abbrechen …")
+        if s["phase"] == "aufnahme":
+            self._verwerfen()
+        else:       # Start oder Rechnung laufen im Hintergrund und hören an ihrer nächsten Stelle auf
+            self.anleitung.setText(f"{s['titel']}: wird abgebrochen …")
+            self._tick()
+
+    def _verwerfen(self) -> None:
+        """Beendet die Aufnahme des Schritts und löscht sie auf den Geräten, ohne sie zu holen."""
+        s = self.schritt
+        f, sitzung, titel = self.f, s["sitzung"], s["titel"]
+        s["phase"] = "rechnen"
+        f.laeuft = False
+        f._aufnahme_seit = None
+        for k in sitzung.kameras:
+            f._zustand(k.schluessel(), "verwerfen")
+        self.anleitung.setText(f"{titel}: abgebrochen, die Aufnahme wird verworfen …")
+        self._tick()
+
+        def fertig(_ergebnis) -> None:
+            self._ende(sitzung)
+            self._sagen(f"{titel}: abgebrochen. Die kurze Aufnahme ist verworfen, nichts gerechnet; "
+                        "was vorher gerechnet war, gilt weiter.")
+
+        def gescheitert(text: str) -> None:
+            self._ende(sitzung)
+            self._sagen(f"{titel}: abgebrochen, aber das Verwerfen ist gescheitert: {text.splitlines()[0]}\n"
+                        "Die Aufnahme liegt vielleicht noch auf einem Handy; das nächste „Einstellen“ meldet es.")
+
+        f._hintergrund(lambda: sitzung.verwerfen(f._melde), fertig=fertig, fehler=gescheitert,
+                       was=f"Kalibrieren: {titel} verwerfen", ablauf=True)
+
     def beenden(self) -> None:
         """Stoppt die Aufnahme des Schritts, sammelt ein, rechnet und löscht die Aufnahme wieder."""
         s = self.schritt
         if s is None or s["phase"] != "aufnahme":
             return
-        f, sitzung, art, titel = self.f, s["sitzung"], s["art"], s["titel"]
+        f, sitzung, art, titel, abbruch = self.f, s["sitzung"], s["art"], s["titel"], s["abbruch"]
         behalten = self.behalten.isChecked()
         ordner = sitzung.ziel / sitzung.aufnahme_id
         s["phase"] = "rechnen"
@@ -413,29 +529,32 @@ class Kalibrierfenster(QWidget):
         self.anleitung.setText(f"{titel}: Video holen und rechnen … (Fortschritt im Hauptfenster)")
         self._tick()
 
+        def stand(text: str, anteil: float | None = None) -> None:
+            if abbruch.is_set():        # jede Meldung des Stands ist eine Stelle zum Aufhören
+                raise Abbruch()
+            f._stand_senden(text, anteil)
+
         def ablauf():
             try:
-                f._stand_senden("Stopp: die Kameras schließen ihr Video ab")
+                stand("Stopp: die Kameras schließen ihr Video ab")
                 for name, r in sitzung.stoppen().items():
                     if isinstance(r, Exception):
                         f._melde(f"{name}: Stopp: Fehler: {r}")
                 bericht = sitzung.einsammeln(auf_geraet_loeschen=True, zuschneiden=False, zuordnen=False,
-                                             melden=f._melde, stand=f._stand_senden)
+                                             melden=f._melde, stand=stand)
                 fehler = [f"{k['name']}: {k['fehler']}" for k in bericht["kameras"] if "fehler" in k]
                 if fehler:
                     raise kalibrieren.KalibrierFehler("Einsammeln: " + "; ".join(fehler))
-            except Exception:
-                if not behalten:
+            except Exception as fehler:
+                if isinstance(fehler, Abbruch):
+                    sitzung.verwerfen(f._melde)     # noch nicht oder nur halb geholt: auf den Handys löschen
+                if not behalten or isinstance(fehler, Abbruch):
                     shutil.rmtree(ordner, ignore_errors=True)
                 raise
-            kalibrieren.schritt_rechnen(art, ordner, behalten, melden=f._melde, stand=f._stand_senden)
+            kalibrieren.schritt_rechnen(art, ordner, behalten, melden=f._melde, stand=stand)
 
         def ende() -> None:
-            self.schritt = None
-            for k in sitzung.kameras:
-                f._zustand(k.schluessel(), "eingestellt")
-            f.kalibrierung_zeigen()
-            self.auffrischen()
+            self._ende(sitzung)
 
         def fertig(_ergebnis) -> None:
             ende()
@@ -450,6 +569,10 @@ class Kalibrierfenster(QWidget):
 
         def gescheitert(text: str) -> None:
             ende()
+            if abbruch.is_set():
+                self._sagen(f"{titel}: abgebrochen. Nichts gerechnet oder gemerkt; was vorher gerechnet war, gilt weiter."
+                            + (f"\nDie Aufnahme des Schritts liegt in {ordner}." if ordner.is_dir() else ""))
+                return
             self._sagen(f"{titel}: Fehler: {text.splitlines()[0]}\nSchritt wiederholen."
                         + (f" Die Aufnahme liegt in {ordner}." if behalten else
                            " Mit „Videos der Schritte behalten“ bleibt die Aufnahme zum Nachsehen liegen."))
@@ -459,7 +582,8 @@ class Kalibrierfenster(QWidget):
 
     def closeEvent(self, ereignis) -> None:
         if self.schritt is not None and self.schritt["phase"] == "aufnahme" and not self.f._schliesst:
-            self.anleitung.setText("Die Aufnahme des Schritts läuft noch: erst „Schritt beenden und rechnen“.")
+            self.anleitung.setText("Die Aufnahme des Schritts läuft noch: erst „Schritt beenden und rechnen“ "
+                                   "oder „Abbrechen“.")
             ereignis.ignore()
             return
         super().closeEvent(ereignis)

@@ -99,6 +99,10 @@ object Protokoll {
         val zoom: Double = 1.0,
         /** Obergrenze der Belichtung beim Messen; null = 0,9 Bilddauer. */
         val belichtungMaxNs: Long? = null,
+        /** Heller (+) oder dunkler (−) als die Automatik, in Blendenstufen: 1 = doppelt so hell. */
+        val belichtungKorrektur: Double = 0.0,
+        /** Obergrenze der Verstärkung ISO × Boost/100; null = was der Sensor hergibt. */
+        val isoMax: Int? = null,
         /** Mindestbreite des Vorschaubilds (vor dem Drehen). */
         val vorschauBreite: Int = 640,
         /** Während der Aufnahme jedes N-te Bild auch in die Vorschau; 0 = keine. */
@@ -147,6 +151,8 @@ object Protokoll {
             fokusDioptrien = if (j.optString("fokus") == "fest") j.zahl("fokus_dioptrien") else null,
             zoom = if (j.has("zoom")) j.zahl("zoom") else 1.0,
             belichtungMaxNs = if (j.has("belichtung_max_ns")) j.ganz("belichtung_max_ns") else null,
+            belichtungKorrektur = if (j.has("belichtung_korrektur")) j.zahl("belichtung_korrektur") else 0.0,
+            isoMax = if (j.has("iso_max")) j.ganz("iso_max").toInt() else null,
             vorschauBreite = if (j.has("vorschau_breite")) j.ganz("vorschau_breite").toInt() else 640,
             vorschauAufnahmeJedes = if (j.has("vorschau_aufnahme_jedes")) j.ganz("vorschau_aufnahme_jedes").toInt() else 0,
             ruheNachS = if (j.has("ruhe_nach_s")) j.ganz("ruhe_nach_s").toInt() else 900,
@@ -154,6 +160,8 @@ object Protokoll {
         if (e.fokusDioptrien != null && e.fokusDioptrien < 0) throw Fehler("fokus_dioptrien < 0")
         if (e.zoom <= 0) throw Fehler("zoom=${e.zoom}")
         if (e.belichtungMaxNs != null && e.belichtungMaxNs <= 0) throw Fehler("belichtung_max_ns=${e.belichtungMaxNs}")
+        if (e.belichtungKorrektur < -4 || e.belichtungKorrektur > 4) throw Fehler("belichtung_korrektur=${e.belichtungKorrektur}")
+        if (e.isoMax != null && e.isoMax !in 1..10_000_000) throw Fehler("iso_max=${e.isoMax}")
         if (e.vorschauBreite !in 160..3840) throw Fehler("vorschau_breite=${e.vorschauBreite}")
         if (e.vorschauAufnahmeJedes < 0) throw Fehler("vorschau_aufnahme_jedes=${e.vorschauAufnahmeJedes}")
         if (e.ruheNachS < 0) throw Fehler("ruhe_nach_s=${e.ruheNachS}")

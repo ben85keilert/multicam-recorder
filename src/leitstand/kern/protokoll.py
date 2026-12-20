@@ -165,6 +165,8 @@ def einstellen_pruefen(e: dict) -> dict:
     # freiwillige Felder ab Protokoll 2: (Typ, kleinster Wert, größter Wert)
     for feld, (typ, kleinster, groesster) in {"zoom": ((int, float), 1e-9, 1e3),
                                               "belichtung_max_ns": (int, 1, 10**10),
+                                              "belichtung_korrektur": ((int, float), -4, 4),
+                                              "iso_max": (int, 1, 10**7),
                                               "vorschau_breite": (int, 160, 3840),
                                               "vorschau_aufnahme_jedes": (int, 0, 10**4),
                                               "ruhe_nach_s": (int, 0, 10**7)}.items():

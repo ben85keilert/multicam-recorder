@@ -51,6 +51,7 @@ class AgentTest {
                 .put("fokus_dioptrien", 0.45).put("belichtung", "fest").put("belichtung_ns", 8000000)
                 .put("iso", 400).put("stabilisierung", "aus").put("ton", "aus")
                 .put("boost", 100).put("zoom", e.zoom).put("vorschau_aufnahme_jedes", e.vorschauAufnahmeJedes)
+                .put("belichtung_korrektur", e.belichtungKorrektur).put("helligkeit", 1.0)
                 .put("diagnose", JSONObject())
         }
         override fun aufnehmen(startNs: Long, video: File, zeiten: File) {

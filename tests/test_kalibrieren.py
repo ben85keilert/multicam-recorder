@@ -185,6 +185,47 @@ def test_lage_ohne_bodenblatt_warnt():
     assert abs(lage.bericht["abstand_m"]["cam01–cam02"] / wahr - 1) < 0.005
 
 
+def test_lage_warnt_wenn_das_blatt_nur_an_einem_fleck_war(monkeypatch):
+    """Ben, 20.12.2026 (Wohnzimmer, zwei Handys, eines zu dunkel): Die Lage nannte 13 cm Abstand bei
+    0,15 px Fehler im Bild; die Kameras standen in der Höhe allein 38 cm auseinander. An einem Fleck
+    gesehen bestimmt das Blatt den Abstand nicht; der Fehler im Bild bleibt trotzdem klein."""
+    import sys
+
+    def fleck(t):
+        mitte = [0.08 * np.sin(0.9 * t), 0.06 * np.sin(0.53 * t + 1), 1.1 + 0.08 * np.sin(0.37 * t)]
+        return blatt_im_raum(mitte, [0.2 - mitte[0], -3.0 - mitte[1], 0.2],
+                             kippen=(0.2 * np.sin(1.3 * t), 0.2 * np.cos(0.8 * t), 0.2 * np.sin(0.5 * t)))
+
+    kameras = dict(list(drei_kameras().items())[:2])
+    gut = kalibrieren.lage_rechnen(spuren(kameras, versatz_s=(0.0, 0.004), boden=False)).bericht
+    assert gut["unsicher"] == [] and not [w for w in gut["warnungen"] if "unsicher" in w]
+    monkeypatch.setattr(sys.modules[__name__], "weg", fleck)
+    for seed in range(4):       # die Suche nach der Lage wählt Punkte mit Zufall: Die Warnung darf davon nicht abhängen
+        cv2.setRNGSeed(seed)
+        b = kalibrieren.lage_rechnen(spuren(kameras, versatz_s=(0.0, 0.004), boden=False, seed=seed)).bericht
+        assert b["unsicher"], (seed, b["abstand_m"])
+        assert any("Die Lage ist unsicher" in w and "Maßband" in w for w in b["warnungen"])
+        assert kalibrieren._kurzbericht(b)["unsicher"] == b["unsicher"]
+
+
+def test_lage_haengt_nicht_am_zufall_der_suche():
+    """Aus jedem zweiten oder dritten Bild einer guten Aufnahme kommt derselbe Abstand heraus. Vor
+    dem zweiten Anfang aus der Lage des Blatts (`_aus_blatt`) kam am 20.12.2026 aus einer Hälfte
+    0,45 m statt 2,02 m, bei 0,39 px Fehler im Bild."""
+    kameras = drei_kameras()
+    je = {s.name: s for s in spuren(kameras, versatz_s=(0.0, 0.013, 0.021), boden=False)}
+    wahr = np.linalg.norm(kameras["cam01"].ort - kameras["cam03"].ort)
+    for seed in range(3):
+        cv2.setRNGSeed(seed)
+        for teil in (None, (0, 2), (1, 2), (0, 3), (1, 3), (2, 3)):
+            abstand = np.linalg.norm(kalibrieren._paar(je["cam01"], je["cam03"], 15, teil)["t"])
+            assert abs(abstand / wahr - 1) < 0.01, (seed, teil, abstand)
+    # der Anfang aus dem Blatt allein liegt schon nahe: Richtung der Verschiebung und Abstand
+    pa, pb, _, _ = kalibrieren._gleichzeitig(je["cam01"], je["cam03"])
+    R, t = kalibrieren._aus_blatt(pa, pb)
+    assert abs(np.linalg.norm(t) / wahr - 1) < 0.2
+
+
 def test_lage_meldet_kamera_ohne_gemeinsame_bilder():
     kameras = drei_kameras()
     s = spuren(kameras, versatz_s=(0.0, 0.0, 0.0), dauer_s=6.0, boden=False)
@@ -503,6 +544,17 @@ def test_boden_in_eigener_aufnahme(tmp_path):
     assert spaeter["lage"].zustand == "warnung" and "Optik von cam02 seither neu gerechnet" in spaeter["lage"].text
     assert kalibrieren.stand_kurz(spaeter) == "Optik ✓ · Lage ! (wiederholen) · Boden ✓"
     fremd = kalibrieren.stand(platz, {**anfaenge, "cam03": "Drittes Handy/0"}, (960, 540), gemerkt)
+    # unsicher gerechnete Lage und ein Bodenblatt mit falschem Maß stehen als „wiederholen“ da
+    datei = next((platz / kalibrieren.LAGEN_ORDNER).glob("*.json"))
+    inhalt = datei.read_text(encoding="utf-8")
+    zweifel = json.loads(inhalt)
+    zweifel["bericht"]["unsicher"] = ["cam01–cam02: Das Blatt misst je nach Stelle 140–210 mm (Soll 168)"]
+    zweifel["bericht"]["boden"]["seite_mm"] = 199.5
+    datei.write_text(json.dumps(zweifel), encoding="utf-8")
+    unsicher = kalibrieren.stand(platz, anfaenge, (960, 540), gemerkt)
+    assert unsicher["lage"].zustand == "warnung" and "unsicher" in unsicher["lage"].text
+    assert unsicher["boden"].zustand == "warnung" and "199.5 mm statt 168" in unsicher["boden"].text
+    datei.write_text(inhalt, encoding="utf-8")
     assert fremd["lage"].zustand == "offen" and "ohne cam03" in fremd["lage"].text and fremd["boden"].zustand == "offen"
     allein = kalibrieren.stand(platz, {"cam01": "Handy cam01/0"}, (960, 540), gemerkt)
     assert allein["optik"]["cam01"].zustand == "gut" and "zwei Kameras" in allein["lage"].text

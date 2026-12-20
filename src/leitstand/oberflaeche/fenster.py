@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import sys
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -33,6 +34,7 @@ from ..kern.kopplung import KopplungNoetig, Kopplungen
 from ..kern.webcam import WebcamKamera, webcams_finden
 from .grossbild import Grossbild
 from .kalibrierfenster import Kalibrierfenster
+from .kamerafenster import HELL_GENUG, Kamerafenster
 
 AUFLOESUNGEN = [(1920, 1080), (1280, 720), (640, 480)]
 BILDRATEN = [30, 60]
@@ -80,6 +82,12 @@ def einstellung_text(r: dict) -> str:
         teile.append(f"ISO {r['iso']}")
     if r.get("boost") not in (None, 100):
         teile.append(f"Boost {r['boost']}")
+    if r.get("belichtung_korrektur"):
+        teile.append(f"Helligkeit {r['belichtung_korrektur']:+g} Stufen".replace(".", ","))
+    if r.get("iso_max"):
+        teile.append(f"Verstärkung höchstens ISO {r['iso_max']}")
+    if isinstance(r.get("helligkeit"), (int, float)) and r["helligkeit"] < 0.95:
+        teile.append(f"nur {r['helligkeit']:.0%} der Soll-Helligkeit")
     if r.get("weissabgleich"):
         teile.append(f"Weißabgleich {r['weissabgleich']}")
     if r.get("zoom") not in (None, 1, 1.0):
@@ -158,6 +166,9 @@ class Fenster(QMainWindow):
         self._an: dict[str, bool] = {}          # Haken je Kamera, wie zuletzt verarbeitet
         self._zustand_vorher: dict[str, str] = {}
         self._neu_einstellen: set[str] = set()  # ausgeschaltet gewesen: vor dem Start einstellen
+        self._eigene: dict[str, dict] = {}      # je Kamera: Belichtung, Helligkeit, ISO-Grenze (Einstellung.je_kamera)
+        self._je_kamera: Kamerafenster | None = None
+        self._abbrechbar: list = []             # laufende Aufgaben, die sich abbrechen lassen: je eine Funktion
         self._abschnitt: str | None = None
         self._eingestellt_fuer: str | None | bool = False   # Ort beim letzten Einstellen; False = noch nie
         standard = Path(QStandardPaths.writableLocation(QStandardPaths.MoviesLocation)
@@ -299,8 +310,15 @@ class Fenster(QMainWindow):
         self.belichtung.setToolTip("Für Aufnahmen mit bewegter Tafel: Bei langer Belichtung verwischen "
                                    "die Codes. Kürzer belichtet rauscht das Bild mehr (höhere ISO). "
                                    "Wirkt nur bei Handys mit der neuen App.")
+        self.k_je_kamera = QPushButton("je Kamera …")
+        self.k_je_kamera.setToolTip("Belichtung, Helligkeit, Grenze der Verstärkung und Fokus für einzelne "
+                                    "Kameras. Bildrate, Auflösung und Start bleiben für alle gleich.")
+        self.k_je_kamera.clicked.connect(self.je_kamera_zeigen)
         raster.addWidget(QLabel("Belichtung"), 6, 0)
-        raster.addWidget(self.belichtung, 6, 1)
+        zeile = QHBoxLayout()
+        zeile.addWidget(self.belichtung, 1)
+        zeile.addWidget(self.k_je_kamera)
+        raster.addLayout(zeile, 6, 1)
         self.bitrate = QComboBox()
         self.bitrate.addItem("20 Mbit/s", 20_000_000)
         self.bitrate.addItem("10 Mbit/s (halbe Dateigröße)", 10_000_000)
@@ -339,11 +357,20 @@ class Fenster(QMainWindow):
         self.balken = QProgressBar()
         self.balken.setTextVisible(False)
         self.balken.setFixedHeight(8)
+        self.k_abbrechen = QPushButton("✕ Abbrechen")
+        self.k_abbrechen.setToolTip("Bricht ab, was gerade läuft und sich abbrechen lässt: einen Schritt des "
+                                    "Kalibrierens (die kurze Aufnahme wird verworfen, nichts gerechnet) oder "
+                                    "den Zuschnitt nach einer Aufnahme (die Rohvideos bleiben).")
+        self.k_abbrechen.clicked.connect(self.abbrechen)
+        self.k_abbrechen.setEnabled(False)
         self.stand = QLabel()
         self.stand.setWordWrap(True)
         self.stand.setMinimumHeight(2 * self.stand.fontMetrics().lineSpacing())
         self.stand.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-        spalte.addWidget(self.balken)
+        zeile = QHBoxLayout()
+        zeile.addWidget(self.balken, 1)
+        zeile.addWidget(self.k_abbrechen)
+        spalte.addLayout(zeile)
         spalte.addWidget(self.stand)
         spalte.addStretch(1)
 
@@ -496,6 +523,28 @@ class Fenster(QMainWindow):
         if self._kalibrier is not None and self._kalibrier.isVisible() and self._kalibrier.schritt is None:
             self._kalibrier.auffrischen()
 
+    def je_kamera_zeigen(self) -> Kamerafenster:
+        if self._je_kamera is None:
+            self._je_kamera = Kamerafenster(self)
+        else:
+            self._je_kamera.auffrischen()
+        self._je_kamera.show()
+        self._je_kamera.raise_()
+        return self._je_kamera
+
+    def eigenes(self, s: str) -> dict:
+        """Was für diese Kamera abweichend von allen gilt (Einstellung.je_kamera)."""
+        return dict(self._eigene.get(s) or {})
+
+    def eigenes_setzen(self, s: str, eigen: dict) -> None:
+        """Merkt das Eigene einer Kamera, auch über das Ende des Programms (Geräteliste). Es gilt ab
+        dem nächsten Einstellen."""
+        eigen = {k: v for k, v in eigen.items() if v is not None and (v or k == "belichtung_max_ns")}
+        if eigen == (self._eigene.get(s) or {}):
+            return
+        self._eigene[s] = eigen
+        self._merken(s, eigene=eigen)
+
     def kalibrieren_zeigen(self) -> Kalibrierfenster:
         if self._kalibrier is None:
             self._kalibrier = Kalibrierfenster(self)
@@ -606,12 +655,15 @@ class Fenster(QMainWindow):
         self.pool.start(aufgabe)
 
     def _hintergrund(self, fn, *args, fertig=None, fehler=None, was: str | None = None,
-                     ablauf: bool = False) -> None:
+                     ablauf: bool = False, abbruch=None) -> None:
         """`was`: steht in der Standzeile, solange die Aufgabe läuft. `ablauf`: Einstellen, Start
-        oder Stopp; solange lassen sich keine Kameras an- oder abwählen."""
+        oder Stopp; solange lassen sich keine Kameras an- oder abwählen. `abbruch`: Funktion, die
+        „Abbrechen“ ruft, solange die Aufgabe läuft; sie sagt der Aufgabe, dass sie aufhören soll."""
         aufgabe = _Aufgabe(fn, *args)
         self._beschaeftigt += 1
         self._im_ablauf += ablauf
+        if abbruch is not None:
+            self._abbrechbar.append(abbruch)
         eintrag = (was, time.monotonic()) if was else None
         if eintrag:
             self._taetig.append(eintrag)
@@ -620,6 +672,8 @@ class Fenster(QMainWindow):
         def ende():
             self._beschaeftigt -= 1
             self._im_ablauf -= ablauf
+            if abbruch is not None:
+                self._abbrechbar.remove(abbruch)
             if eintrag:
                 self._taetig.remove(eintrag)
                 self._stand_text, self._stand_anteil = "", None
@@ -643,11 +697,20 @@ class Fenster(QMainWindow):
         self._stand_zeigen()
         self._ausfuehren(aufgabe)
 
+    def abbrechen(self) -> None:
+        """Bricht den laufenden Schritt des Kalibrierens ab, sonst die jüngste Aufgabe, die es zulässt."""
+        if self._kalibrier is not None and self._kalibrier.schritt is not None:
+            self._kalibrier.abbrechen()
+        elif self._abbrechbar:
+            self._abbrechbar[-1]()
+
     def _knoepfe(self) -> None:
         frei = self._beschaeftigt == 0
         self.k_einstellen.setEnabled(frei and not self.laeuft)
         self.k_start.setEnabled(frei and not self.laeuft)
         self.k_stopp.setEnabled(self.laeuft)
+        self.k_abbrechen.setEnabled(bool(self._abbrechbar) or (
+            self._kalibrier is not None and self._kalibrier.schritt is not None))
         for zeile in range(self.tafel.rowCount()):      # Objektiv nicht mitten im Ablauf wechseln
             wahl = self.tafel.cellWidget(zeile, 1)
             if wahl is not None:
@@ -749,6 +812,8 @@ class Fenster(QMainWindow):
         if k.art == "agent" and not k.gesichert:
             self.melden(f"{k.name} spricht noch Protokoll 1: Verbindung unverschlüsselt und ohne "
                         "Kopplung, jeder im selben WLAN kann das Handy steuern. App aktualisieren.")
+        if gemerkt and isinstance(gemerkt.get("eigene"), dict):
+            self._eigene[s] = dict(gemerkt["eigene"])   # Belichtung, Helligkeit, ISO-Grenze wie beim letzten Mal
         if gemerkt and gemerkt.get("an") is False:      # war beim letzten Mal abgewählt
             feld.setCheckState(Qt.Unchecked)
 
@@ -844,7 +909,7 @@ class Fenster(QMainWindow):
         if gross is not None:
             gross.close()
             gross.deleteLater()
-        for ablage in (self._an, self._zustand_vorher, self._fehlt, self._weg, self._ausweich):
+        for ablage in (self._an, self._zustand_vorher, self._fehlt, self._weg, self._ausweich, self._eigene):
             ablage.pop(s, None)
         for menge in (self._neu_einstellen, self._hitze_gemeldet, self._prueft):
             menge.discard(s)
@@ -1213,6 +1278,7 @@ class Fenster(QMainWindow):
         return Einstellung(breite=b, hoehe=h, bildrate=rate, bitrate=self.bitrate.currentData(),
                            fokus=self.fokus.currentData(),
                            belichtung_max_ns=self.belichtung.currentData(),
+                           je_kamera={s: dict(eigen) for s, eigen in self._eigene.items() if eigen},
                            vorschau_breite=VORSCHAU_BREITE,
                            vorschau_aufnahme_jedes=max(1, round(rate / VORSCHAU_JE_S))
                            if (self.vorschau_an.isChecked() if vorschau is None else vorschau) else 0,
@@ -1233,9 +1299,21 @@ class Fenster(QMainWindow):
                 self.melden(f"{k.name}: Fehler: {r}")
             else:
                 self._neu_einstellen.discard(k.schluessel())
-                self._zustand(k.schluessel(), f"eingestellt, {r.get('bildrate')} Bilder/s")
+                dunkel = isinstance(r.get("helligkeit"), (int, float)) and r["helligkeit"] < HELL_GENUG
+                self._zustand(k.schluessel(), f"eingestellt, {r.get('bildrate')} Bilder/s"
+                              + (f", zu dunkel ({r['helligkeit']:.0%})" if dunkel else ""))
                 self.melden(f"{k.name}: {einstellung_text(r)}")
+                if dunkel and not fuer_kalibrierung:    # das Kalibrierfenster regelt selbst nach und meldet es
+                    self.melden(f"{k.name}: Das Bild ist dunkler als gemessen: Bei {r.get('belichtung_ns', 0) / 1e6:g} ms "
+                                "reicht die Verstärkung des Sensors nicht. Länger belichten („je Kamera …“ oder "
+                                "„Belichtung“) oder mehr Licht.")
+                if r.get("nicht_angewandt"):
+                    self.melden(f"{k.name}: {' und '.join(r['nicht_angewandt'])} gilt hier nicht: Die App ist "
+                                "älter als diese Einstellung, oder das Handy lässt Belichtung und ISO nicht "
+                                "von Hand setzen. App aktualisieren (android/README.md, „Aktualisieren“).")
         self.kalibrierung_zeigen()      # der Fokus kann neu gemerkt sein
+        if self._je_kamera is not None:
+            self._je_kamera.ist_zeigen()
         return alle
 
     def einstellen(self) -> None:
@@ -1321,6 +1399,7 @@ class Fenster(QMainWindow):
             return
         sitzung = self.sitzung
         loeschen = self.loeschen.isChecked()
+        ohne_zuschnitt = threading.Event()
         self.laeuft = False
 
         self._aufnahme_seit = None
@@ -1336,7 +1415,13 @@ class Fenster(QMainWindow):
                 if isinstance(r, Exception):
                     self._melde(f"{s}: Stopp: Fehler: {r}")
             return sitzung.einsammeln(auf_geraet_loeschen=loeschen, melden=self._melde,
-                                      stand=self._stand_senden)
+                                      stand=self._stand_senden, ohne_zuschnitt=ohne_zuschnitt)
+
+        def abbruch():
+            if not ohne_zuschnitt.is_set():
+                ohne_zuschnitt.set()
+                self.melden("Abbrechen: Der Zuschnitt entfällt. Die Videos werden noch zu Ende geholt und "
+                            "geprüft; die Rohvideos bleiben in roh/.")
 
         def fertig(bericht):
             for k in sitzung.kameras:
@@ -1351,7 +1436,7 @@ class Fenster(QMainWindow):
 
         self.abschnitt(f"Aufnahme {sitzung.aufnahme_id}", neu=False)
         self.melden("Stopp, einsammeln …")
-        self._hintergrund(ablauf, fertig=fertig, was="Einsammeln", ablauf=True)
+        self._hintergrund(ablauf, fertig=fertig, was="Einsammeln", ablauf=True, abbruch=abbruch)
 
     # ------------------------------------------------------------------ Vorschau
 

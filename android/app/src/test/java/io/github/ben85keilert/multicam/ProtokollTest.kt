@@ -61,6 +61,8 @@ class ProtokollTest {
         val ohne = Protokoll.einstellenLesen(json("einstellen.json"))
         assertEquals(1.0, ohne.zoom, 0.0)
         assertEquals(null, ohne.belichtungMaxNs)
+        assertEquals(0.0, ohne.belichtungKorrektur, 0.0)
+        assertEquals(null, ohne.isoMax)
         assertEquals(640, ohne.vorschauBreite)
         assertEquals(0, ohne.vorschauAufnahmeJedes)
         assertEquals(900, ohne.ruheNachS)
@@ -68,6 +70,8 @@ class ProtokollTest {
         val alles = Protokoll.einstellenLesen(json("einstellen_alles.json"))
         assertEquals(0.5, alles.zoom, 0.0)
         assertEquals(5_000_000L, alles.belichtungMaxNs)
+        assertEquals(0.5, alles.belichtungKorrektur, 0.0)
+        assertEquals(3200, alles.isoMax)
         assertEquals(960, alles.vorschauBreite)
         assertEquals(10, alles.vorschauAufnahmeJedes)
         assertEquals(900, alles.ruheNachS)
@@ -76,6 +80,8 @@ class ProtokollTest {
         val falsch = listOf<Pair<String, Any>>(
             "zoom" to 0, "zoom" to -1.5, "zoom" to "weit",
             "belichtung_max_ns" to 0, "belichtung_max_ns" to 1.5,
+            "belichtung_korrektur" to 4.5, "belichtung_korrektur" to -5, "belichtung_korrektur" to "hell",
+            "iso_max" to 0, "iso_max" to 800.5,
             "vorschau_breite" to 159, "vorschau_breite" to 3841,
             "vorschau_aufnahme_jedes" to -1, "ruhe_nach_s" to -1, "ruhe_nach_s" to "nie")
         for ((feld, wert) in falsch) {
@@ -85,7 +91,7 @@ class ProtokollTest {
         }
         // die Ränder gelten
         Protokoll.einstellenLesen(json("einstellen_alles.json").put("vorschau_breite", 160).put("ruhe_nach_s", 0)
-            .put("vorschau_aufnahme_jedes", 0).put("zoom", 1))
+            .put("vorschau_aufnahme_jedes", 0).put("zoom", 1).put("belichtung_korrektur", -4).put("iso_max", 1))
     }
 
     @Test

@@ -31,6 +31,19 @@ class Einstellung:
     vorschau_breite: int = 640              # Mindestbreite des Vorschaubilds
     vorschau_aufnahme_jedes: int = 0        # jedes N-te Bild auch in die Vorschau; 0 = keine
     ruhe_nach_s: int = 900                  # Kamera schließt nach so langer Pause; 0 = nie
+    # Eigenes je Kamera (Kamera.schluessel), nur was die Kopplung nicht stört: `belichtung_max_ns`
+    # (0 = messen bis 0,9 Bilddauer, fehlt = wie alle), `belichtung_korrektur` (Blendenstufen
+    # heller oder dunkler als die Automatik), `iso_max` (Obergrenze der Verstärkung). Bildrate,
+    # Auflösung und Start gelten immer für alle. Webcams und alte Apps lassen es liegen.
+    je_kamera: dict[str, dict] = field(default_factory=dict)
+
+    def fuer(self, schluessel: str) -> dict:
+        """Was für diese Kamera gilt: das Eigene, sonst das Gemeinsame."""
+        eigen = self.je_kamera.get(schluessel) or {}
+        grenze = eigen.get("belichtung_max_ns")
+        return {"belichtung_max_ns": self.belichtung_max_ns if grenze is None else (int(grenze) or None),
+                "belichtung_korrektur": float(eigen.get("belichtung_korrektur") or 0.0),
+                "iso_max": int(eigen["iso_max"]) if eigen.get("iso_max") else None}
 
 
 @dataclass
@@ -244,11 +257,22 @@ class AgentKamera(Kamera):
             befehl.update({"zoom": self.zoom, "vorschau_breite": e.vorschau_breite,
                            "vorschau_aufnahme_jedes": e.vorschau_aufnahme_jedes,
                            "ruhe_nach_s": e.ruhe_nach_s})
-            if e.belichtung_max_ns:
-                befehl["belichtung_max_ns"] = int(e.belichtung_max_ns)
+            eigen = e.fuer(self.schluessel())
+            if eigen["belichtung_max_ns"]:
+                befehl["belichtung_max_ns"] = eigen["belichtung_max_ns"]
+            if eigen["belichtung_korrektur"]:
+                befehl["belichtung_korrektur"] = eigen["belichtung_korrektur"]
+            if eigen["iso_max"]:
+                befehl["iso_max"] = eigen["iso_max"]
         elif self.zoom != 1.0:
             raise RuntimeError("Weitwinkel braucht die neue App (Protokoll 2)")
-        self.einstellung_ist = self.agent.einstellen(befehl)
+        ist = self.agent.einstellen(befehl)
+        # Was die App nicht zurückmeldet, hat sie nicht angewandt (ältere App, oder das Handy
+        # lässt Belichtung und ISO nicht von Hand setzen)
+        fehlt = [feld for feld in ("belichtung_korrektur", "iso_max") if feld in befehl and feld not in ist]
+        if fehlt:
+            ist["nicht_angewandt"] = fehlt
+        self.einstellung_ist = ist
         return self.einstellung_ist
 
     def zustand(self) -> dict:

@@ -18,6 +18,7 @@ import argparse
 import hashlib
 import hmac
 import json
+import math
 import re
 import secrets
 import shutil
@@ -97,6 +98,8 @@ class Attrappe:
         self.letzter_befehl = time.monotonic()
         self.abbruch_nach: int | None = None    # Probe: nächste Datei nach so vielen Bytes abreißen
         self.vorschau_bild: np.ndarray | None = None   # Probe: dieses Bild statt des Namens zeigen
+        self.iso_hoechstens = 6400              # Probe: Grenze des Sensors; kleiner = das Bild wird bei kurzer Belichtung dunkel
+        self.kennt_helligkeit = True            # Probe: False = App vor `belichtung_korrektur` und `helligkeit`
         self.aufnahme_bild = None               # Probe: `fn(n)` liefert das n-te Bild des Videos (BGR)
         self.anfragen: list[str] = []           # Probe: „GET /v2/dateien/x.mp4 bytes=100-“
         self.versatz_ns = int(versatz_s * 1e9)
@@ -236,6 +239,20 @@ class Attrappe:
         if e["kamera"] not in ("0", "1"):
             raise protokoll.ProtokollFehler(f"keine Kamera {e['kamera']}")
         belichtung = min(8_000_000, e.get("belichtung_max_ns", 8_000_000)) if self.nummer >= 2 else 8_000_000
+        iso, mehr = 400 * 8_000_000 // belichtung, {}
+        if self.nummer >= 2 and self.kennt_helligkeit:
+            # wie Belichtung.waehlen der App: Die Automatik maß 8 ms bei ISO 400; was die ISO nicht
+            # schafft, bringt längere Belichtung bis zur Grenze, der Rest fehlt im Bild
+            grenze = min(e.get("belichtung_max_ns", 10**10), 900_000_000 // e["bildrate"])
+            ziel = 8_000_000 * 400 * 2.0 ** float(e.get("belichtung_korrektur", 0))
+            oben = min(self.iso_hoechstens, e.get("iso_max", self.iso_hoechstens))
+            if ziel / belichtung > oben:
+                belichtung = max(belichtung, min(grenze, math.ceil(ziel / oben)))
+            iso = int(min(oben, max(50, round(ziel / belichtung))))
+            mehr = {"belichtung_korrektur": float(e.get("belichtung_korrektur", 0)),
+                    "helligkeit": round(belichtung * iso / ziel, 2)}
+            if "iso_max" in e:
+                mehr["iso_max"] = e["iso_max"]
         self.einstellung = {"kamera": e["kamera"], "breite": e["breite"], "hoehe": e["hoehe"],
                             "bildrate": e["bildrate"], "bitrate": e.get("bitrate", 0),
                             "fokus": "fest",
@@ -243,9 +260,9 @@ class Attrappe:
                             if e["fokus"] == "fest" else 0.5,
                             "belichtung": "fest",
                             # kürzer belichtet, die ISO gleicht aus
-                            "belichtung_ns": belichtung, "iso": 400 * 8_000_000 // belichtung,
+                            "belichtung_ns": belichtung, "iso": iso,
                             "stabilisierung": "aus",
-                            "ton": "aus", "boost": 100, "diagnose": {}}
+                            "ton": "aus", "boost": 100, **mehr, "diagnose": {}}
         if self.nummer >= 2:
             self.einstellung.update({
                 "zoom": min(8.0, max(0.5, float(e.get("zoom", 1.0)))),

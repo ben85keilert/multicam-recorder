@@ -405,19 +405,23 @@ class Kamera2(private val context: Context) : Kamera {
             // `belichtung_max_ns` zieht die Grenze tiefer (bewegte Tafel beim Kalibrieren), nie höher.
             val grenze = minOf(e.belichtungMaxNs ?: Long.MAX_VALUE, bilddauer * 9 / 10)
             val kuerzeste = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.lower ?: 1L
-            belichtungNs = maxOf(minOf(belichtung, grenze), kuerzeste, 1L)
             if (e.belichtungMaxNs != null) ist.put("belichtung_max_ns", maxOf(grenze, kuerzeste))
             val bereich = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
-            isoWert = (iso.toLong() * belichtung / belichtungNs).toInt()
-                .let { if (bereich != null) it.coerceIn(bereich.lower, bereich.upper) else it }
             // Die Automatik verstärkt nach dem Sensor noch einmal (Boost, in ISO-Einheiten/100). Er
             // wirkt nur bei AE aus (CaptureRequest.CONTROL_POST_RAW_SENSITIVITY_BOOST, Android-Doku);
             // ohne ihn war das Pixel 10 im Dunkeln schwarz bei ISO 537 (android/README.md, Punkt 10).
             // Gesamt = ISO × Boost/100 der Automatik, bei gekürzter Belichtung im selben Verhältnis mehr;
-            // was die ISO nicht schafft, trägt der Boost.
-            val gesamt = iso.toDouble() * (boost ?: 100) / 100.0 * belichtung / belichtungNs
-            val boostWert = if (boostBereich != null && boostBereich.upper > 100)
-                (gesamt * 100.0 / isoWert).roundToInt().coerceIn(boostBereich.lower, boostBereich.upper) else null
+            // was die ISO nicht schafft, trägt der Boost. `belichtung_korrektur` und `iso_max` gelten
+            // je Kamera (Belichtung.waehlen); `helligkeit` nennt, wie viel vom Soll erreicht ist.
+            val wahl = Belichtung.waehlen(belichtung, iso, boost, grenze, kuerzeste,
+                bereich?.let { Pair(it.lower, it.upper) }, boostBereich?.let { Pair(it.lower, it.upper) },
+                e.belichtungKorrektur, e.isoMax)
+            belichtungNs = wahl.belichtungNs
+            isoWert = wahl.iso
+            val boostWert = wahl.boost
+            ist.put("belichtung_korrektur", e.belichtungKorrektur)
+                .put("helligkeit", (wahl.helligkeit * 100).roundToInt() / 100.0)
+            if (e.isoMax != null) ist.put("iso_max", e.isoMax)
             belichtungSperren = { b ->
                 b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
                 b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, belichtungNs)
@@ -435,6 +439,7 @@ class Kamera2(private val context: Context) : Kamera {
             }
             ist.put("belichtung", "gesperrt (AE_LOCK)")
             if (e.belichtungMaxNs != null) diagnose.put("belichtung_max_ns", "nicht anwendbar (ohne MANUAL_SENSOR)")
+            if (e.belichtungKorrektur != 0.0) diagnose.put("belichtung_korrektur", "nicht anwendbar (ohne MANUAL_SENSOR)")
         } else {
             // ohne Vorschau gab es nichts zu messen: Automatik, aber mit festem Bildratenbereich
             belichtungSperren = { b -> b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON) }

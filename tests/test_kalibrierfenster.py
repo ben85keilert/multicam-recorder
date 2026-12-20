@@ -2,6 +2,8 @@
 die gezeichnete Blätter ins Video schreiben. Dazu: Orte löschen, Aufnehmen ohne Kalibrierung."""
 
 import json
+import shutil
+import time
 import tomllib
 
 import cv2
@@ -259,3 +261,117 @@ def test_alte_app_ohne_vorschau_in_der_aufnahme(tmp_path, monkeypatch):
         f.close()
         app.processEvents()
         alt.beenden()
+
+
+def test_abbrechen_in_jedem_teil_eines_schritts(tmp_path, attrappe, monkeypatch):
+    """Ben, 20.12.2026: „Für das Kalibrieren oder Rechnungen allgemein braucht es einen abbrechen
+    Button“. Während der Aufnahme, gleich nach dem Stopp und mitten in der Rechnung: Die kurze
+    Aufnahme verschwindet vom Handy und aus der Ablage, nichts wird gemerkt."""
+    app = QApplication.instance() or QApplication([])
+    ablage = tmp_path / "ablage"
+    f = Fenster(ziel=ablage, suchen=False)
+    handy = "agent:127.0.0.1:%d" % attrappe.http_port
+    sauber = lambda: not list(attrappe.ordner.glob("*.mp4")) and not list(ablage.glob("*_kal_*"))   # noqa: E731
+    try:
+        f.kamera_hinzufuegen(AgentKamera("127.0.0.1", attrappe.http_port), "lokal")
+        f.aufloesung.setCurrentIndex(2)
+        f.ort_anlegen("Raum")
+        k = f.kalibrieren_zeigen()
+        k.fokus_messen()
+        assert warten(lambda: fertig(f, k) and k.status[("fokus", None)].text().startswith("✓"))
+        assert not k.k_abbrechen.isEnabled() and not f.k_abbrechen.isEnabled()
+
+        # 1. während der Aufnahme, mit dem Knopf des Kalibrierfensters
+        k.knoepfe[("optik", handy)].click()
+        assert warten(lambda: f.laeuft and attrappe.bilder >= 10, 15)
+        assert k.k_abbrechen.isEnabled() and f.k_abbrechen.isEnabled()
+        k.k_abbrechen.click()
+        assert warten(lambda: fertig(f, k), 20), f.protokoll.toPlainText()
+        assert "Optik Attrappe: abgebrochen. Die kurze Aufnahme ist verworfen" in k.anleitung.text()
+        assert sauber() and k.status[("optik", handy)].text() == "○ offen" and attrappe.zustand == "eingestellt"
+        assert not f.k_abbrechen.isEnabled() and k.knoepfe[("optik", handy)].isEnabled()
+
+        # 2. gleich nach dem Stopp, mit dem Knopf des Hauptfensters: noch bevor geholt ist
+        k.knoepfe[("optik", handy)].click()
+        assert warten(lambda: f.laeuft and attrappe.bilder >= 10, 15)
+        k.k_beenden.click()
+        f.k_abbrechen.click()
+        assert warten(lambda: fertig(f, k), 20), f.protokoll.toPlainText()
+        assert "Optik Attrappe: abgebrochen. Nichts gerechnet oder gemerkt" in k.anleitung.text()
+        assert sauber() and k.status[("optik", handy)].text() == "○ offen"
+
+        # 3. mitten in der Rechnung: Sie hört an der nächsten Stelle auf, an der sie ihren Stand meldet
+        gemeldet = []
+
+        def langsam(art, ordner, behalten=False, melden=print, stand=None):
+            try:
+                for n in range(400):
+                    stand(f"rechnet {n}", n / 400)
+                    gemeldet.append(n)
+                    time.sleep(0.02)
+            finally:
+                if not behalten:
+                    shutil.rmtree(ordner, ignore_errors=True)
+
+        monkeypatch.setattr(kalibrieren, "schritt_rechnen", langsam)
+        k.knoepfe[("optik", handy)].click()
+        assert warten(lambda: f.laeuft and attrappe.bilder >= 10, 15)
+        k.k_beenden.click()
+        assert warten(lambda: len(gemeldet) >= 3, 20), f.protokoll.toPlainText()
+        k.k_abbrechen.click()
+        assert "wird abgebrochen" in k.anleitung.text() and not k.k_abbrechen.isEnabled()
+        assert warten(lambda: fertig(f, k), 10), f.protokoll.toPlainText()
+        assert len(gemeldet) < 400 and "abgebrochen. Nichts gerechnet oder gemerkt" in k.anleitung.text()
+        assert sauber() and "Fehler" not in k.anleitung.text()
+
+        # 4. abgebrochen, während noch eingestellt wird: Die Aufnahme beginnt gar nicht erst
+        k._eingestellt = None
+        k.knoepfe[("optik", handy)].click()
+        assert k.schritt is not None and k.schritt["phase"] == "start"
+        k.abbrechen()
+        assert warten(lambda: fertig(f, k), 20), f.protokoll.toPlainText()
+        assert "abgebrochen" in k.anleitung.text() and sauber() and attrappe.zustand == "eingestellt"
+    finally:
+        f.close()
+        app.processEvents()
+
+
+def test_zu_dunkle_kamera_belichtet_beim_kalibrieren_laenger(tmp_path):
+    """Ben, 20.12.2026: Das Xiaomi war bei 5 ms zu dunkel. Eine Kamera, deren Sensor die kurze
+    Belichtung nicht ausgleichen kann, bekommt allein eine längere; die andere bleibt bei 5 ms."""
+    app = QApplication.instance() or QApplication([])
+    hell = Attrappe(tmp_path / "hell", name="Helles Handy").starten()
+    dunkel = Attrappe(tmp_path / "dunkel", name="Dunkles Handy").starten()
+    dunkel.iso_hoechstens = 400       # die Automatik maß 8 ms bei ISO 400: bei 5 ms fehlen 37 %
+    f = Fenster(ziel=tmp_path / "ablage", suchen=False)
+    try:
+        for a in (hell, dunkel):
+            f.kamera_hinzufuegen(AgentKamera("127.0.0.1", a.http_port, code=a.code), "lokal")
+        f.aufloesung.setCurrentIndex(2)
+        f.ort_anlegen("Raum")
+        k = f.kalibrieren_zeigen()
+        k.fokus_messen()
+        assert warten(lambda: fertig(f, k) and k.status[("fokus", None)].text().startswith("✓"))
+        k.knoepfe[("optik", "agent:127.0.0.1:%d" % hell.http_port)].click()
+        assert warten(lambda: f.laeuft, 20), f.protokoll.toPlainText()
+        assert hell.letztes_einstellen["belichtung_max_ns"] == 5_000_000
+        assert dunkel.letztes_einstellen["belichtung_max_ns"] == 9_000_000      # 5 ms / 0,62, auf ganze ms hinauf
+        assert (dunkel.einstellung["belichtung_ns"], dunkel.einstellung["helligkeit"]) == (8_000_000, 1.0)
+        text = f.protokoll.toPlainText()
+        assert "Dunkles Handy: bei 5 ms nur 62% der gemessenen Helligkeit; nur diese Kamera belichtet jetzt bis 9 ms" in text
+        assert "Helles Handy: bei" not in text
+        k.k_abbrechen.click()
+        assert warten(lambda: fertig(f, k), 20)
+        # der nächste Schritt stellt nicht neu ein: Die längere Belichtung bleibt
+        hell.letztes_einstellen = dunkel.letztes_einstellen = None
+        k.knoepfe[("optik", "agent:127.0.0.1:%d" % dunkel.http_port)].click()
+        assert warten(lambda: f.laeuft, 20), f.protokoll.toPlainText()
+        assert hell.letztes_einstellen is None and dunkel.letztes_einstellen is None
+        assert dunkel.einstellung["belichtung_ns"] == 8_000_000
+        k.k_abbrechen.click()
+        assert warten(lambda: fertig(f, k), 20)
+    finally:
+        f.close()
+        app.processEvents()
+        hell.beenden()
+        dunkel.beenden()
