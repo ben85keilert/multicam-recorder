@@ -27,8 +27,10 @@ uv sync                                         # .venv (Python 3.12)
 uv run leitstand                                # Fenster
 uv run python -m leitstand.kern.attrappe        # Attrappe eines Handys (zweites Terminal)
 uv run pytest                                   # Prüfungen
+# Kalibrieren geht im Fenster („Kalibrieren …“ neben dem Ort); von Hand aus einer Aufnahme:
 uv run python -m leitstand.kern.kalibrieren optik <Aufnahme>   # Optik je Handy aus einem Video der Tafel
 uv run python -m leitstand.kern.kalibrieren lage <Aufnahme>    # Lage der Kameras aus einem Video der Blätter
+uv run python -m leitstand.kern.kalibrieren boden <Aufnahme>   # Boden der letzten Lage des Orts nachtragen
 uv run python -m leitstand.kern.kalibrieren zuordnen <Aufnahme>   # einer Aufnahme die Lage ihres Orts geben (sonst von selbst)
 git config core.hooksPath .githooks             # einmal nach dem Klonen: Hook gegen Videos im Repo
 ```

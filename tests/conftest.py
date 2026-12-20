@@ -11,6 +11,12 @@ os.environ["MULTICAM_KOPPLUNGEN"] = str(Path(tempfile.mkdtemp(prefix="multicam-t
 BEISPIELE = Path(__file__).resolve().parents[1] / "protokoll" / "beispiele"
 
 
+@pytest.fixture(autouse=True)
+def eigene_geraeteliste(tmp_path, monkeypatch):
+    """Gemerkte Handys je Prüfung getrennt und nie in den Einstellungen des Benutzers."""
+    monkeypatch.setenv("MULTICAM_GERAETE", str(tmp_path / "geraete.json"))
+
+
 @pytest.fixture
 def beispiele() -> Path:
     return BEISPIELE

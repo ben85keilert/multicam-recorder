@@ -5,10 +5,21 @@ Optik jeder Kamera (Brennweite, Verzeichnung) und die Lage der Kameras zueinande
 Beides kommt aus drei Blättern auf A4, die gefilmt werden. Ausgemessen oder angeklickt wird
 nichts.
 
-**Stand 18.12.2026:** Die Rechnung ist gebaut und an künstlichen Daten geprüft
-(`tests/test_kalibrieren.py`), an keinem Handy. Abstände und Zeiten unten sind Vorgaben aus der
-Simulation (`src/leitstand/kern/tafel.py`), keine Messwerte. Die Prüfung an echten Aufnahmen
-steht als Punkt 14 und 15 in der Prüfliste (`android/README.md`).
+**Stand 20.12.2026:** Die Rechnung ist gebaut und an künstlichen Daten geprüft
+(`tests/test_kalibrieren.py`), das Kalibrierfenster mit Attrappen und gezeichneten Videos
+(`tests/test_kalibrierfenster.py`); beides an keinem Handy. Abstände und Zeiten unten sind
+Vorgaben aus der Simulation (`src/leitstand/kern/tafel.py`), keine Messwerte. Die Prüfung an
+echten Aufnahmen steht als Punkt 14 und 15 in der Prüfliste (`android/README.md`).
+
+Kalibriert wird im Fenster „Kalibrieren …“ (Knopf neben dem Ort): ein Knopf je Schritt. Hinter
+jedem Knopf macht der Leitstand selbst eine kurze Aufnahme, holt sie, rechnet und löscht das
+Video wieder. Aufnahmen anlegen und von der Kommandozeile rechnen muss niemand mehr; es geht
+weiterhin (Abschnitt „Von Hand“).
+
+**Ohne Kalibrierung aufnehmen:** Wer nur Videos aus mehreren Perspektiven zur selben Zeit
+braucht, zur Dokumentation und ohne Auswertung in 3D, lässt das alles weg: im Hauptfenster
+„Einstellen“, dann Start. Die Zeile unter dem Ort nennt den Stand der Kalibrierung; sie sperrt
+nichts.
 
 ## Die drei Blätter
 
@@ -33,22 +44,39 @@ wird der Code nicht erkannt (*nicht ausprobiert*).
 
 1. Kameras so aufstellen, wie sie später filmen. Ausrichtung (hoch oder quer) und Auflösung
    wählen und dabei bleiben.
-2. Im Fenster den **Ort** wählen oder mit „neuer Ort …“ anlegen.
-3. Fokus messen: ein Ziel an den Platz stellen, an dem später die Bewegung ist. Fokus „messen
-   und merken“, dann „Einstellen“. Das dauert wenige Sekunden und ist fertig, wenn im Protokoll
-   je Handy „Fokus … gemerkt“ steht.
-4. Fokus auf „gemerkten Wert nehmen“ stellen, „Einstellen“. So bleibt es für alle weiteren
-   Aufnahmen an diesem Ort.
-5. Aufnahme `optik` (Abschnitt „Optik-Blatt“).
-6. Aufnahme `lage` (Abschnitte „Boden-Blatt“ und „Lage-Blatt“). Ab hier die Kameras nicht mehr
-   berühren.
-7. Rechnen (Abschnitt „Rechnen“).
-8. Normale Aufnahmen am selben Ort bekommen die Kalibrierung von selbst.
+2. Im Hauptfenster den **Ort** wählen oder mit „neuer Ort …“ anlegen, dann „Kalibrieren …“.
+3. **1 Fokus**, „messen und merken“: vorher ein Ziel an den Platz stellen, an dem später die
+   Bewegung ist. Dauert wenige Sekunden. Danach steht das Hauptfenster auf „gemerkten Wert
+   nehmen“, und so bleibt es für alle weiteren Aufnahmen an diesem Ort.
+4. **2 Optik**, „aufnehmen“ je Kamera (Abschnitt „Optik-Blatt“).
+5. **3 Lage**, „aufnehmen“ (Abschnitt „Lage-Blatt“). Ab hier die Kameras nicht mehr berühren.
+6. **4 Boden**, „aufnehmen“ (Abschnitt „Boden-Blatt“).
+7. Im Hauptfenster „Einstellen“, dann Start. Aufnahmen am selben Ort bekommen die Kalibrierung
+   von selbst.
+
+Hinter jedem Schritt steht, ob er erledigt ist: ✓ mit den Zahlen der Rechnung, ○ offen, oder
+! mit dem Grund, warum er wiederholt werden sollte (Fehler zu groß, Fokus seither neu gemessen,
+Optik nach der Lage neu gerechnet). Der Stand gilt für die gewählten Kameras und die gewählte
+Auflösung.
+
+Vor dem ersten Schritt stellt das Fenster die Kameras selbst ein: mit dem gemerkten Fokus und
+höchstens 5 ms Belichtung, damit das bewegte Blatt nicht verwischt (Abschnitt „Am Bildschirm
+mitsehen“, letzter Absatz). Darum verlangt das Hauptfenster nach dem Kalibrieren einmal
+„Einstellen“, bevor es aufnimmt.
+
+Die Zeit zwischen dem Ende eines Schritts und seinem Ergebnis (Video holen, Blätter in jedem
+Bild suchen) ist an Handys *ungemessen*; der Fortschritt steht in der Zeile über dem Protokoll
+des Hauptfensters. Scheitert ein Schritt, steht der Grund im Kalibrierfenster und im Protokoll.
+Mit dem Haken „Videos der Schritte behalten“ bleibt die kurze Aufnahme zum Nachsehen in der
+Ablage liegen (`…_kal_optik`, `…_kal_lage`, `…_kal_boden`); sonst wird sie in jedem Fall
+gelöscht.
 
 ## Optik-Blatt
 
-Eine Aufnahme für alle Kameras: Start, das Blatt vor der ersten Kamera bewegen, dann vor der
-zweiten, Stopp. Was die jeweils andere Kamera dabei sieht, ist gleichgültig.
+Ein Schritt je Kamera; es nimmt nur diese Kamera auf. Das große Vorschaubild mit der
+Abdeckung öffnet sich von selbst. Der Schritt endet, wenn dort 80 % der Felder grün sind,
+frühestens nach 30 s (das Kippen zählt die Abdeckung nicht mit) und spätestens nach 90 s, oder
+mit „Schritt beenden und rechnen“.
 
 - **Abstand:** 0,6–1 m vor der Kamera. Das Blatt ist ganz im Bild und füllt etwa ein Drittel
   bis die Hälfte davon.
@@ -72,13 +100,10 @@ besser 30.
 ### Am Bildschirm mitsehen
 
 Wer mit dem Blatt vor der Kamera steht, sieht am Leitstand, wo es im Bild liegt (ab der App mit
-Protokoll 2 und bei Webcams; 18.12.2026 nur an der Attrappe geprüft, an keinem Handy):
-
-1. Im Fenster den Haken „Vorschau auch während der Aufnahme“ gesetzt lassen und bei
-   „Belichtung“ „kurz, höchstens 5 ms“ wählen, dann „Einstellen“.
-2. Auf das Vorschaubild der Kamera klicken: Es öffnet sich groß in einem eigenen Fenster. Das
-   Fenster so stellen, dass es von der Kamera aus zu sehen ist.
-3. Start. Das große Bild läuft während der Aufnahme weiter, etwa drei Bilder je Sekunde.
+Protokoll 2 und bei Webcams; 18.12.2026 nur an der Attrappe geprüft, an keinem Handy). Im
+Schritt „Optik“ öffnet sich das große Bild von selbst und läuft während der Aufnahme weiter,
+etwa drei Bilder je Sekunde. Das Fenster so stellen, dass es von der Kamera aus zu sehen ist.
+Außerhalb des Kalibrierfensters öffnet ein Klick auf das Vorschaubild dasselbe große Bild.
 
 Das Bild ist in 4 × 6 Felder geteilt. Gelbe Punkte sind die erkannten Ecken des Blatts; ein Feld
 wird grün, sobald dort Ecken lagen. Ziel: alle Felder grün, auch die in den Bildecken. Die Zeile
@@ -99,9 +124,32 @@ bei 20 ms Belichtung um rund 10 Pixel, bei 5 ms um knapp 3. Der Preis ist ein du
 stärker rauschendes Bild (höhere ISO); ob die Codes dann an den Handys noch sicher erkannt
 werden, ist *ungeprüft*.
 
+## Lage-Blatt
+
+Schritt „3 Lage“; alle gewählten Kameras nehmen zugleich auf:
+
+- **Dauer:** Der Schritt läuft 60 s und endet von selbst; mit „Schritt beenden und rechnen“
+  (oder „Stopp“ im Hauptfenster) früher. Das Blatt etwa 40 s tragen.
+- **Weg:** langsam durch den ganzen Raum, in dem später die Bewegung ist. Vom Boden bis über
+  Kopf, von links nach rechts, von vorn nach hinten.
+- **Richtung:** Die Vorderseite zeigt zu **beiden Kameras zugleich**, also in die Mitte zwischen
+  ihnen. Es zählen nur Bilder, in denen zwei Kameras den Code im selben Augenblick sehen.
+  Nötig sind mindestens 30 solche Bilder, mehr ist besser.
+- **Halten:** oben oder unten, dort ist der weiße Rand 6 cm breit. An den Seiten sind es nur
+  2 cm; Finger auf dem Code oder dem Rand direkt daneben verhindern die Erkennung.
+- **Entfernung:** in der Simulation bis 4–5 m erkannt (1080 × 1920).
+
+Während der Aufnahme zählt das Kalibrierfenster, in wie vielen Vorschaubildern zwei Kameras das
+Blatt zugleich sehen. Das ist eine Hilfe, keine Messung: Bleibt die Zahl bei null, zeigt das
+Blatt nicht zu beiden Kameras. Die Rechnung nimmt das Video, nicht die Vorschau.
+
+Zur Kontrolle den Abstand von Linse zu Linse mit dem Maßband messen; das Ergebnis des Schritts
+nennt ihn („Abstand cam01–cam02“).
+
 ## Boden-Blatt
 
-Das Boden-Blatt kommt am Anfang der Aufnahme `lage` dran.
+Schritt „4 Boden“, nach der Lage; die Kameras dazwischen nicht bewegen. Der Schritt läuft 45 s
+und endet von selbst oder mit „Schritt beenden und rechnen“.
 
 1. Das Blatt flach auf den Boden legen, bedruckte Seite nach oben, und zur Seite treten.
    **Beide Kameras** müssen es gleichzeitig sehen. 3 s liegen lassen.
@@ -117,63 +165,70 @@ Hinweise:
 - Lieber näher an den Kameras als weit weg: Ein flach liegendes Blatt sieht die Kamera sehr
   schräg. In der Simulation wurde es bei 1 m Kamerahöhe bis 2 m Entfernung sicher erkannt, bei
   3 m unsicher.
+- Der Boden wird der letzten Lage des Orts nachgetragen (Nullpunkt und Senkrechte); die Lage
+  der Kameras zueinander bleibt, wie sie ist. Der Schritt lässt sich allein wiederholen.
+- Liegt das Boden-Blatt schon während des Schritts „Lage“ im Bild, wird es dort mitgerechnet,
+  und der Boden ist danach schon erledigt.
 
-## Lage-Blatt
+## Ergebnis
 
-Direkt danach, in derselben Aufnahme:
-
-- **Dauer:** etwa 40 s.
-- **Weg:** langsam durch den ganzen Raum, in dem später die Bewegung ist. Vom Boden bis über
-  Kopf, von links nach rechts, von vorn nach hinten.
-- **Richtung:** Die Vorderseite zeigt zu **beiden Kameras zugleich**, also in die Mitte zwischen
-  ihnen. Es zählen nur Bilder, in denen zwei Kameras den Code im selben Augenblick sehen.
-  Nötig sind mindestens 30 solche Bilder, mehr ist besser.
-- **Halten:** oben oder unten, dort ist der weiße Rand 6 cm breit. An den Seiten sind es nur
-  2 cm; Finger auf dem Code oder dem Rand direkt daneben verhindern die Erkennung.
-- **Entfernung:** in der Simulation bis 4–5 m erkannt (1080 × 1920).
-
-Stopp, dann zur Kontrolle den Abstand von Linse zu Linse mit dem Maßband messen.
-
-## Rechnen
-
-Noch von der Kommandozeile, im Fenster gibt es dafür keinen Knopf:
-
-```bash
-uv run python -m leitstand.kern.kalibrieren optik <Ablage>/<Aufnahme optik>
-uv run python -m leitstand.kern.kalibrieren lage  <Ablage>/<Aufnahme lage>
-```
-
-Woran man ein gutes Ergebnis erkennt:
+Woran man ein gutes Ergebnis erkennt (Zeile des Schritts im Kalibrierfenster, ausführlich im
+Protokoll des Hauptfensters):
 
 | Schritt | Ausgabe | Gut |
 |---|---|---|
 | Optik | „Fehler … px“ | unter 0,5 px (über 1 px: wiederholen) |
-| Optik | „Bildfläche zu … % abgedeckt“ | über 70 % |
+| Optik | „Bildfläche … %“ | über 70 % |
 | Lage | „Fehler im Bild … px“ | unter 1 px |
-| Lage | „Seite des Codes …–… mm“ | um 168 mm |
-| Lage | „Boden: {'art': 'ebene', 'stellen': 3, …}“ | Art `ebene`, drei Stellen, keine Warnung |
+| Lage | „Seite des Codes …–… mm“ (Protokoll) | um 168 mm |
 | Lage | „Abstand cam01–cam02“ | wie mit dem Maßband gemessen |
+| Boden | „Ebene durch 3 Stellen“ | drei Stellen, keine Warnung |
+| Boden | „… m über dem Boden“ je Kamera (Protokoll) | wie die Höhe der Linse, gemessen |
 
 Wo das Ergebnis liegt:
 
+- Fokus: `<Ablage>/orte/<Ort>/fokus.json`
 - Optik: `<Ablage>/orte/<Ort>/optik.json`
-- Lage: `<Aufnahme lage>/calibration/Calib_multicam.toml` (Format von Pose2Sim) und
-  `kalibrierung.json` mit den Fehlern
-- Jede spätere Aufnahme am selben Ort bekommt beim Einsammeln dieselbe Datei in ihren Ordner
-  `calibration/`. Das Protokoll meldet „Kalibrierung: Lage aus … zugeordnet“.
+- Lage mit Boden: `<Ablage>/orte/<Ort>/lagen/<Aufnahme>.json`
+- Jede Aufnahme am selben Ort, die nach der Lage begonnen hat, bekommt beim Einsammeln
+  `calibration/Calib_multicam.toml` (Format von Pose2Sim) in ihren Ordner. Das Protokoll meldet
+  „Kalibrierung: Lage aus … zugeordnet“. Wird der Boden später nachgetragen, bekommen die
+  Aufnahmen, die schon da sind, die Datei neu.
+
+## Von Hand
+
+Die Schritte gehen auch ohne das Kalibrierfenster, aus gewöhnlichen Aufnahmen: Fokus auf
+„gemerkten Wert nehmen“, Belichtung „kurz, höchstens 5 ms“, „Einstellen“, aufnehmen, dann
+
+```bash
+uv run python -m leitstand.kern.kalibrieren optik <Ablage>/<Aufnahme>   # Optik-Blatt vor jeder Kamera
+uv run python -m leitstand.kern.kalibrieren lage  <Ablage>/<Aufnahme>   # Lage-Blatt, auf Wunsch mit Boden-Blatt
+uv run python -m leitstand.kern.kalibrieren boden <Ablage>/<Aufnahme>   # Boden-Blatt allein, nach einer Lage
+```
+
+In einer Aufnahme für `lage` darf das Boden-Blatt am Anfang an drei Stellen liegen; dann
+braucht es keine eigene für `boden`. Die Aufnahme der Lage behält dabei
+`calibration/Calib_multicam.toml` und `kalibrierung.json` mit den Fehlern.
 
 ## Wann neu kalibrieren
 
-| Was sich geändert hat | Neu aufnehmen |
-|---|---|
-| Eine Kamera wurde verschoben, gedreht oder angestoßen | nur `lage` |
-| Anderes Handy, andere Auflösung, hoch statt quer | `optik` und `lage` |
-| Fokus an diesem Ort neu gemessen | `optik` und `lage` |
-| Neuer Ort | alles ab Schritt 2 |
-| Nichts, die Kameras stehen fest | nichts |
+| Was sich geändert hat | Schritte wiederholen | Zeigt das Fenster es an? |
+|---|---|---|
+| Eine Kamera wurde verschoben, gedreht oder angestoßen | Lage und Boden | nein |
+| Anderes Handy, andere Auflösung | Optik, Lage und Boden | ja, Schritte stehen auf „offen“ |
+| Hoch statt quer | Optik, Lage und Boden | nein (das Fenster kennt vor der Aufnahme nur die Auflösung) |
+| Fokus an diesem Ort neu gemessen, anderer Wert | Optik, Lage und Boden | ja, „!“ mit Grund |
+| Optik einer Kamera neu gerechnet | Lage und Boden | ja, „!“ an der Lage |
+| Neuer Ort | alles | ja, alles „offen“ |
+| Nichts, die Kameras stehen fest | nichts | — |
 
 Ob eine Kamera zwischen zwei Aufnahmen verstellt wurde, kann die Rechnung nicht erkennen. Im
-Zweifel die Aufnahme `lage` wiederholen; sie dauert eine Minute.
+Zweifel Lage und Boden wiederholen; zusammen dauern die Aufnahmen keine zwei Minuten. Einen
+Hinweis gibt nur der Schritt „Boden“: Passt das Boden-Blatt nicht zur Lage, warnt er.
+
+Ein Ort, der nicht mehr gebraucht wird, lässt sich im Hauptfenster mit „löschen …“ neben dem
+Ort entfernen: Gelöscht werden sein gemerkter Fokus, seine Optik und seine Lagen. Aufnahmen
+bleiben, auch die Kalibrierdatei, die ihnen schon zugeordnet ist.
 
 ## Wenn es nicht klappt
 
@@ -186,4 +241,10 @@ Zweifel die Aufnahme `lage` wiederholen; sie dauert eine Minute.
 | „keine Lage gefunden (Blatt zu wenig bewegt?)“ | Lage-Blatt durch mehr Raum tragen, auch in der Tiefe und Höhe |
 | „Bodenblatt nirgends ruhig von zwei Kameras gesehen“ | Boden-Blatt näher an die Kameras legen, 3 s liegen lassen, zur Seite treten |
 | „Bodenblatt nur an … Stelle(n) oder in einer Linie“ | drei Stellen im Dreieck, weiter auseinander |
+| „Bodenblatt in keinem Bild von zwei Kameras zugleich gesehen“ | Boden-Blatt näher an die Kameras, zur Seite treten; steht „passen nicht zur Lage“ dabei: Lage wiederholen |
+| „Das Bodenblatt misst … mm statt 168“ | eine Kamera wurde seit der Lage bewegt: Lage wiederholen, dann Boden |
+| „kein Fokus gemerkt: erst Schritt 1“ | im Kalibrierfenster „1 Fokus“, „messen und merken“ |
+| „Erst die Optik von …“ / „Erst die Lage“ | die Schritte der Reihe nach |
+| „keine Optik gerechnet“ | im Protokoll steht der Grund je Kamera; meist die erste Zeile dieser Tabelle |
 | „Der Ort ist seit dem Einstellen gewechselt“ | erst „Einstellen“, dann Start |
+| „Die Kameras sind noch für das Kalibrieren eingestellt“ | erst „Einstellen“ (übliche Belichtung), dann Start |

@@ -15,22 +15,24 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QRunnable, QStandardPaths, Qt, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import (
-    QColor, QFont, QFontDatabase, QFontMetricsF, QPixmap, QTextBlockFormat, QTextCharFormat,
+    QBrush, QColor, QFont, QFontDatabase, QFontMetricsF, QPixmap, QTextBlockFormat, QTextCharFormat,
     QTextCursor,
 )
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QGridLayout, QGroupBox, QHBoxLayout,
-    QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar,
+    QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar,
     QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
 )
 
+from ..kern import bekannte as bekannte_ablage
 from ..kern import fokus as fokus_ablage
-from ..kern import orte, protokoll
+from ..kern import kalibrieren, orte, protokoll
 from ..kern.ablauf import Sitzung, neue_aufnahme_id
 from ..kern.geraete import AgentKamera, Einstellung, Kamera
-from ..kern.kopplung import KopplungNoetig
+from ..kern.kopplung import KopplungNoetig, Kopplungen
 from ..kern.webcam import WebcamKamera, webcams_finden
 from .grossbild import Grossbild
+from .kalibrierfenster import Kalibrierfenster
 
 AUFLOESUNGEN = [(1920, 1080), (1280, 720), (640, 480)]
 BILDRATEN = [30, 60]
@@ -40,6 +42,9 @@ BILD_AN = "background:#222;color:#ccc"
 BILD_AUS = "background:#111;color:#666"
 VORSCHAU_BREITE = 960   # darunter erkennt die Kalibrierhilfe die Tafel schlecht (kern/kalibrierhilfe.py)
 VORSCHAU_JE_S = 3       # so viele Vorschaubilder je Sekunde sollen während der Aufnahme kommen
+FEHLT_AB = 3            # so oft hintereinander ohne Antwort (alle 5 s gefragt): „nicht erreichbar“
+GRAU = "#888888"
+PLATZ = "bekannt:"      # Schlüssel einer Zeile für ein gemerktes Handy, das noch nicht verbunden ist
 HITZE = 3               # ab dieser Wärmestufe warnen: THERMAL_STATUS_SEVERE (android.jar API 36, javap PowerManager)
 
 
@@ -119,7 +124,8 @@ class Fenster(QMainWindow):
     _meldung = Signal(str)        # aus Hintergrundaufgaben: bleibt im Protokoll stehen
     _stand = Signal(str, float)   # aus Hintergrundaufgaben: was gerade geschieht, Anteil 0…1 oder −1
 
-    def __init__(self, ziel: Path | None = None, suchen: bool = True):
+    def __init__(self, ziel: Path | None = None, suchen: bool = True,
+                 bekannte: bekannte_ablage.Bekannte | None = None):
         super().__init__()
         self.setWindowTitle("Leitstand – multicam-recorder")
         self.pool = QThreadPool.globalInstance()
@@ -128,9 +134,18 @@ class Fenster(QMainWindow):
         self._vorschau_unterwegs: set[str] = set()
         self._zustand_unterwegs: set[str] = set()
         self._gross: dict[str, Grossbild] = {}
+        self._kalibrier: Kalibrierfenster | None = None
+        self._fuer_kalibrierung = False         # zuletzt vom Kalibrierfenster eingestellt (kurze Belichtung)
         self._ungekoppelt: dict[str, tuple] = {}    # Kennung → (Name, Host, Port, UDP-Port)
         self._verbindet: set[tuple[str, int]] = set()
         self._hitze_gemeldet: set[str] = set()
+        self.bekannte = bekannte or bekannte_ablage.Bekannte()
+        self._platz: dict[str, str] = {}        # Zeile eines gemerkten, nicht verbundenen Handys → Ausweis
+        self._fehlt: dict[str, int] = {}        # Abfragen des Zustands ohne Antwort, hintereinander
+        self._weg: dict[str, str] = {}          # nicht erreichbar → Zustand, der danach wieder gilt
+        self._ausweich: dict[str, tuple] = {}   # zweite Adresse desselben Handys (Host, Port, UDP-Port)
+        self._prueft: set[str] = set()          # hier läuft gerade die Frage, ob die alte Adresse antwortet
+        self._uebergangen: set[str] = set()     # entfernt: bis „Aktualisieren“ nicht wieder aufnehmen
         self._laufende: set[_Aufgabe] = set()
         self.laeuft = False
         self._beschaeftigt = 0
@@ -152,11 +167,15 @@ class Fenster(QMainWindow):
         self._meldung.connect(self.melden)
         self._stand.connect(self._stand_setzen)
         self.tafel.itemChanged.connect(self._haken_geaendert)
+        # der Stand der Kalibrierung hängt an Ort, Auflösung und den gewählten Kameras
+        self.tafel.itemChanged.connect(lambda feld: feld.column() == 0 and self.kalibrierung_zeigen())
+        self.tafel.model().rowsRemoved.connect(lambda *_: self.kalibrierung_zeigen())
+        self.aufloesung.currentIndexChanged.connect(lambda _index: self.kalibrierung_zeigen())
+        self._bekannte_zeigen()
         self.suche = None
         if suchen:
             try:
-                from ..kern.suche import Suche
-                self.suche = Suche(lambda fund: _senden(self._gefunden, fund))
+                self.suche = self._suche_starten()
                 self.melden("Suche nach Handys im Netz läuft (mDNS).", "Kameras")
             except Exception as f:  # noqa: BLE001
                 self.melden(f"mDNS-Suche nicht möglich: {f}. Handys über „Adresse …“ hinzufügen.",
@@ -188,7 +207,9 @@ class Fenster(QMainWindow):
             kopf.setSectionResizeMode(spalte_, QHeaderView.ResizeToContents)
         self.tafel.verticalHeader().hide()
         self.tafel.setSelectionMode(QTableWidget.NoSelection)
-        spalte.addWidget(QLabel("<b>Kameras</b> (Haken = nimmt teil)"))
+        self.tafel.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tafel.customContextMenuRequested.connect(self._menue)
+        spalte.addWidget(QLabel("<b>Kameras</b> (Haken = nimmt teil, Rechtsklick = entfernen)"))
         spalte.addWidget(self.tafel)
         reihe = QHBoxLayout()
         b = QPushButton("Webcams suchen")
@@ -204,6 +225,11 @@ class Fenster(QMainWindow):
         self.k_koppeln.clicked.connect(self.koppeln)
         self.k_koppeln.setEnabled(False)
         reihe.addWidget(self.k_koppeln)
+        b = QPushButton("Aktualisieren")
+        b.setToolTip("Das Netz neu abfragen und jede Zeile prüfen: neue Adressen übernehmen, entfernte "
+                     "und gemerkte Handys wieder suchen. Haken, Objektiv und Fokus bleiben.")
+        b.clicked.connect(self.aktualisieren)
+        reihe.addWidget(b)
         spalte.addLayout(reihe)
 
         einst = QGroupBox("Einstellung (für alle gleich)")
@@ -233,8 +259,27 @@ class Fenster(QMainWindow):
         self.ort.setToolTip("Fokus, Optik und Lage der Kameras gelten je Ort. Jede Aufnahme bekommt "
                             "die letzte Lage ihres Orts als Kalibrierung für Pose2Sim.")
         self.ort.activated.connect(self._ort_gewaehlt)
-        raster.addWidget(QLabel("Ort"), 3, 0)
-        raster.addWidget(self.ort, 3, 1)
+        self.k_ort_loeschen = QPushButton("löschen …")
+        self.k_ort_loeschen.setToolTip("Den gewählten Ort löschen: seinen gemerkten Fokus, seine Optik und "
+                                       "seine Lagen. Aufnahmen bleiben.")
+        self.k_ort_loeschen.clicked.connect(self._ort_loeschen_fragen)
+        self.k_kalibrieren = QPushButton("Kalibrieren …")
+        self.k_kalibrieren.setToolTip("Fokus, Optik, Lage und Boden für diesen Ort in Schritten, je ein "
+                                      "Knopf. Nur für die Auswertung in 3D nötig; Aufnahmen zur "
+                                      "Dokumentation gehen ohne.")
+        self.k_kalibrieren.clicked.connect(self.kalibrieren_zeigen)
+        self.kal_stand = QLabel()
+        self.kal_stand.setWordWrap(True)
+        self.kal_stand.setStyleSheet(f"color:{GRAU}")
+        raster.addWidget(QLabel("Ort"), 3, 0, Qt.AlignTop)
+        zeile = QHBoxLayout()
+        zeile.addWidget(self.ort, 1)
+        zeile.addWidget(self.k_ort_loeschen)
+        zeile.addWidget(self.k_kalibrieren)
+        ort_feld = QVBoxLayout()
+        ort_feld.addLayout(zeile)
+        ort_feld.addWidget(self.kal_stand)
+        raster.addLayout(ort_feld, 3, 1)
         self._orte_laden()
         wahl = QPushButton("…")
         wahl.clicked.connect(self._ziel_waehlen)
@@ -347,6 +392,7 @@ class Fenster(QMainWindow):
             self.ort.addItem(name, name)
         self.ort.addItem("neuer Ort …", NEUER_ORT)
         self.ort.setCurrentIndex(max(0, self.ort.findData(waehlen or orte.zuletzt(ziel))))
+        self.kalibrierung_zeigen()
 
     def gewaehlter_ort(self) -> str | None:
         ort = self.ort.currentData()
@@ -356,6 +402,7 @@ class Fenster(QMainWindow):
         ziel = Path(self.ziel.text())
         if self.ort.currentData() != NEUER_ORT:
             orte.zuletzt_merken(ziel, self.gewaehlter_ort())
+            self.kalibrierung_zeigen()
             return
         name, ok = QInputDialog.getText(self, "Neuer Ort", "Name des Orts (z. B. Buero, Raum, Garten)")
         if not ok or not name.strip():
@@ -377,7 +424,94 @@ class Fenster(QMainWindow):
         orte.zuletzt_merken(ziel, name)
         self._orte_laden(name)
         self.melden(f"Ort „{name}“ angelegt" + (", Fokus übernommen." if fokus_uebernehmen else
-                    ". Fokus hier einmal „messen und merken“, dann Optik und Lage aufnehmen."), "Ort")
+                    ". Für die Auswertung in 3D: „Kalibrieren …“ (Fokus, Optik, Lage, Boden). Aufnahmen "
+                    "zur Dokumentation gehen ohne."), "Ort")
+
+    def _ort_loeschen_fragen(self) -> None:
+        ort = self.gewaehlter_ort()
+        if ort is None:
+            return
+        try:
+            inhalt = orte.inhalt(Path(self.ziel.text()), ort)
+        except (OSError, ValueError) as f:
+            self.melden(f"Ort „{ort}“: {f}", "Ort")
+            return
+        bleiben = len(inhalt["aufnahmen"])
+        if QMessageBox.question(
+                self, "Ort löschen", f"Den Ort „{ort}“ löschen?\n\nGelöscht werden: gemerkter Fokus von "
+                f"{inhalt['fokus']} Kameras, Optik von {inhalt['optik']} Kameras, {inhalt['lagen']} Lagen.\n\n"
+                f"Es bleiben: {bleiben} Aufnahmen dieses Orts in der Ablage, mit der Kalibrierdatei, die "
+                "ihnen schon zugeordnet ist. Neu zuordnen lässt sich ihnen danach nichts mehr."
+        ) == QMessageBox.Yes:
+            self.ort_loeschen(ort)
+
+    def ort_loeschen(self, name: str) -> bool:
+        """Löscht den Ort aus der Ablage (Fokus, Optik, Lagen); danach ist „(ohne Ort)“ gewählt."""
+        if self.laeuft or self._im_ablauf:
+            self.melden("Ein Ort lässt sich erst nach der Aufnahme löschen." if self.laeuft
+                        else "Ein Ort lässt sich gleich wieder löschen.", "Ort")
+            return False
+        ziel = Path(self.ziel.text())
+        try:
+            inhalt = orte.inhalt(ziel, name)
+            orte.loeschen(ziel, name)
+        except (OSError, ValueError) as f:      # OrtFehler ist ein ValueError
+            self.melden(f"Ort „{name}“ nicht gelöscht: {f}", "Ort")
+            self._orte_laden()
+            return False
+        self._orte_laden()
+        self.melden(f"Ort „{name}“ gelöscht (Fokus von {inhalt['fokus']} Kameras, Optik von {inhalt['optik']}, "
+                    f"{inhalt['lagen']} Lagen). {len(inhalt['aufnahmen'])} Aufnahmen dieses Orts bleiben in der "
+                    "Ablage.", "Ort")
+        return True
+
+    # ------------------------------------------------------------------ Kalibrierung des Orts
+
+    def kalibrier_stand(self) -> dict | None:
+        """Wie weit der gewählte Ort für die gewählten Kameras und die gewählte Auflösung kalibriert
+        ist (`kalibrieren.stand`); None ohne Ort."""
+        ort = self.gewaehlter_ort()
+        if ort is None:
+            return None
+        platz = orte.ordner(Path(self.ziel.text()), ort)
+        kameras = {k.name: k.fokus_schluessel() or f"{k.name}/0" for k in self.gewaehlt()}
+        return kalibrieren.stand(platz, kameras, self.aufloesung.currentData(), fokus_ablage.werte(platz))
+
+    def kalibrierung_zeigen(self) -> None:
+        """Die Zeile unter dem Ort. Aufnehmen geht immer, auch ohne Kalibrierung."""
+        self.k_ort_loeschen.setEnabled(self.gewaehlter_ort() is not None)
+        try:
+            stand = self.kalibrier_stand()
+        except (OSError, ValueError, KeyError) as f:
+            text = f"Kalibrierung: nicht lesbar ({f})"
+        else:
+            if stand is None:
+                text = "ohne Ort: Aufnahmen bekommen keine Kalibrierung"
+            else:
+                text = "Kalibrierung: " + kalibrieren.stand_kurz(stand)
+                if "offen" in [stand["lage"].zustand, stand["boden"].zustand,
+                               *(o.zustand for o in stand["optik"].values())]:
+                    text += " — nur für die Auswertung in 3D nötig"
+        self.kal_stand.setText(text)
+        if self._kalibrier is not None and self._kalibrier.isVisible() and self._kalibrier.schritt is None:
+            self._kalibrier.auffrischen()
+
+    def kalibrieren_zeigen(self) -> Kalibrierfenster:
+        if self._kalibrier is None:
+            self._kalibrier = Kalibrierfenster(self)
+        else:
+            self._kalibrier.auffrischen()
+        self._kalibrier.show()
+        self._kalibrier.raise_()
+        return self._kalibrier
+
+    def rechnen(self, fn, wert, fertig) -> None:
+        """Lässt `fn(wert)` im Hintergrund laufen, ohne Eintrag in der Standzeile, und ruft `fertig`
+        mit dem Ergebnis im Faden des Fensters; None, wenn die Rechnung scheitert."""
+        aufgabe = _Aufgabe(fn, wert)
+        aufgabe.signale.fertig.connect(fertig)
+        aufgabe.signale.fehler.connect(lambda _t: fertig(None))
+        self._ausfuehren(aufgabe)
 
     # ------------------------------------------------------------------ Hilfen
 
@@ -523,7 +657,7 @@ class Fenster(QMainWindow):
         auswahl = []
         for zeile in range(self.tafel.rowCount()):
             feld = self.tafel.item(zeile, 0)
-            if feld.checkState() == Qt.Checked:
+            if feld.checkState() == Qt.Checked and feld.data(Qt.UserRole) in self.kameras:
                 auswahl.append(self.kameras[feld.data(Qt.UserRole)])
         return auswahl
 
@@ -533,15 +667,56 @@ class Fenster(QMainWindow):
                 return zeile
         return None
 
+    @staticmethod
+    def _ausweis(k: Kamera) -> str | None:
+        """Woran ein Handy wiedererkannt wird (kern/bekannte.py); Webcams haben keinen."""
+        return bekannte_ablage.ausweis(k.kennung, k.name) if k.art == "agent" else None
+
+    def _faerben(self, zeile: int, grau: bool) -> None:
+        for spalte in range(self.tafel.columnCount()):
+            feld = self.tafel.item(zeile, spalte)
+            if feld is not None:
+                feld.setForeground(QBrush(QColor(GRAU)) if grau else QBrush())
+
+    def _abschnitt_kameras(self) -> str | None:
+        """Meldungen zu Geräten gehören unter „Kameras“, außer mitten in einem Ablauf: Dort sollen
+        sie den Abschnitt der Aufnahme nicht zerteilen."""
+        return None if (self.laeuft or self._im_ablauf) else "Kameras"
+
     def kamera_hinzufuegen(self, k: Kamera, adresse: str) -> None:
         s = k.schluessel()
         kennung = getattr(k, "kennung", None)
-        if s in self.kameras or (kennung and any(
-                getattr(andere, "kennung", None) == kennung for andere in self.kameras.values())):
+        if kennung and any(getattr(andere, "kennung", None) == kennung for andere in self.kameras.values()):
             return
+        if s in self.kameras:
+            if k.art != "agent" or self.kameras[s].adresse() == k.adresse():
+                return
+            # Der Schlüssel gehört einem Handy, das unter dieser Adresse zuerst gesehen wurde und
+            # inzwischen umgezogen ist; dieses hier ist ein anderes Gerät.
+            nummer = 2
+            while f"{s}#{nummer}" in self.kameras:
+                nummer += 1
+            s = f"{s}#{nummer}"
+            k.schluessel_aendern(s)
+        wer = self._ausweis(k)
+        gemerkt = platz = None
+        if wer:
+            self._uebergangen.discard(wer)
+            gemerkt = self.bekannte.holen(wer)
+            vorher = bekannte_ablage.ausweis(None, k.name)
+            if gemerkt is None and wer != vorher and self.bekannte.holen(vorher):
+                # dasselbe Handy, vorher mit der alten App ohne Kennung gemerkt: Eintrag übernehmen
+                gemerkt = self.bekannte.holen(vorher)
+                self.bekannte.vergessen(vorher)
+                self.bekannte.merken(wer, **gemerkt)
+                platz = self._platz_entfernen(vorher)
+            eigener = self._platz_entfernen(wer)
+            platz = eigener if eigener is not None else platz
+            self.bekannte.merken(wer, name=k.name, host=k.agent.host, port=k.agent.port,
+                                 udp_port=k.udp_port, protokoll=k.agent.nummer)
         self.kameras[s] = k
         self._an[s] = True
-        zeile = self.tafel.rowCount()
+        zeile = platz if platz is not None else self.tafel.rowCount()   # ein gemerktes Handy behält seinen Platz
         self.tafel.insertRow(zeile)
         feld = QTableWidgetItem(k.name)
         feld.setData(Qt.UserRole, s)
@@ -556,6 +731,9 @@ class Fenster(QMainWindow):
             wahl = QComboBox()
             for text, kamera_id, zoom in wahlen:
                 wahl.addItem(text, (kamera_id, zoom))
+                if gemerkt and (gemerkt.get("kamera_id"), gemerkt.get("zoom")) == (kamera_id, zoom):
+                    wahl.setCurrentIndex(wahl.count() - 1)      # Objektiv wie beim letzten Mal
+                    k.waehlen(kamera_id, zoom)
             wahl.activated.connect(lambda _index, s=s, wahl=wahl: self._objektiv_gewaehlt(s, wahl))
             self.tafel.setCellWidget(zeile, 1, wahl)
         bild = _Bild(k.name)
@@ -567,10 +745,162 @@ class Fenster(QMainWindow):
         n = len(self.vorschauen)
         self.raster.addWidget(bild, n // 2, n % 2)
         self.vorschauen[s] = bild
-        self.melden(f"{k.name} ({adresse}) hinzugefügt.", "Kameras")
+        self.melden(f"{k.name} ({adresse}) hinzugefügt.", self._abschnitt_kameras())
         if k.art == "agent" and not k.gesichert:
             self.melden(f"{k.name} spricht noch Protokoll 1: Verbindung unverschlüsselt und ohne "
                         "Kopplung, jeder im selben WLAN kann das Handy steuern. App aktualisieren.")
+        if gemerkt and gemerkt.get("an") is False:      # war beim letzten Mal abgewählt
+            feld.setCheckState(Qt.Unchecked)
+
+    # ------------------------------------------------------------------ Geräte merken, entfernen
+
+    def _merken(self, s: str, **angaben) -> None:
+        k = self.kameras.get(s)
+        wer = self._ausweis(k) if k is not None else None
+        if wer:
+            self.bekannte.merken(wer, **angaben)
+
+    def _bekannte_zeigen(self) -> None:
+        """Gemerkte Handys stehen gleich in der Liste und werden unter der letzten Adresse gesucht."""
+        for wer, eintrag in self.bekannte.alle().items():
+            if wer in self._uebergangen or any(self._ausweis(k) == wer for k in self.kameras.values()):
+                continue
+            self._platz_zeigen(wer, eintrag)
+            self._agent_verbinden(eintrag["host"], eintrag["port"], eintrag.get("udp_port"), bekannt=wer)
+
+    def _platz_zeigen(self, wer: str, eintrag: dict) -> None:
+        s = PLATZ + wer
+        if s in self._platz:
+            self._zustand(s, "gesucht …")
+            return
+        self._platz[s] = wer
+        zeile = self.tafel.rowCount()
+        self.tafel.insertRow(zeile)
+        feld = QTableWidgetItem(str(eintrag.get("name") or "?"))
+        feld.setData(Qt.UserRole, s)
+        feld.setFlags(Qt.ItemIsEnabled)                 # ohne Haken: nimmt nicht teil
+        self.tafel.setItem(zeile, 0, feld)
+        for spalte, text in ((1, ""), (2, f"{eintrag['host']}:{eintrag['port']}"), (3, "gesucht …"), (4, "")):
+            self.tafel.setItem(zeile, spalte, QTableWidgetItem(text))
+        self._faerben(zeile, True)
+
+    def _platz_entfernen(self, wer: str) -> int | None:
+        """Nimmt die Zeile des gemerkten Handys heraus; gibt zurück, wo sie stand."""
+        s = PLATZ + wer
+        if self._platz.pop(s, None) is None:
+            return None
+        zeile = self._zeile(s)
+        if zeile is not None:
+            self.tafel.removeRow(zeile)
+        return zeile
+
+    def _menue(self, punkt) -> None:
+        zeile = self.tafel.rowAt(punkt.y())
+        if zeile < 0:
+            return
+        s = self.tafel.item(zeile, 0).data(Qt.UserRole)
+        k = self.kameras.get(s)
+        menue = QMenu(self)
+        weg = menue.addAction("Entfernen")
+        vergessen = menue.addAction("Kopplung vergessen …") if getattr(k, "gesichert", False) else None
+        wahl = menue.exec(self.tafel.viewport().mapToGlobal(punkt))
+        if wahl is None:
+            return
+        if wahl is weg:
+            self.entfernen(s)
+        elif wahl is vergessen and QMessageBox.question(
+                self, "Kopplung vergessen", f"Die Kopplung mit {k.name} löschen?\n\nDer Leitstand "
+                "vergisst den Code und braucht ihn zum Verbinden neu. Das Handy behält seinen Code."
+        ) == QMessageBox.Yes:
+            self.kopplung_vergessen(s)
+
+    def entfernen(self, s: str, still: bool = False) -> bool:
+        """Nimmt die Zeile aus der Liste und vergisst das Gerät. Bis zum nächsten „Aktualisieren“
+        (oder Neustart) nimmt die Suche im Netz es nicht wieder auf."""
+        if self.laeuft or self._im_ablauf:
+            self.melden("Entfernen geht erst nach der Aufnahme." if self.laeuft
+                        else "Entfernen geht gleich wieder.")
+            return False
+        if s in self._platz:
+            wer = self._platz[s]
+            name = self.tafel.item(self._zeile(s), 0).text()
+            self._platz_entfernen(wer)
+            self._uebergangen.add(wer)
+            self.bekannte.vergessen(wer)
+            self.melden(f"{name} entfernt und vergessen.", "Kameras")
+            return True
+        k = self.kameras.get(s)
+        if k is None:
+            return False
+        wer = self._ausweis(k)
+        del self.kameras[s]
+        self.tafel.removeRow(self._zeile(s))
+        bild = self.vorschauen.pop(s)
+        self.raster.removeWidget(bild)
+        bild.deleteLater()
+        for n, anderes in enumerate(self.vorschauen.values()):      # Lücke im Raster schließen
+            self.raster.addWidget(anderes, n // 2, n % 2)
+        gross = self._gross.pop(s, None)
+        if gross is not None:
+            gross.close()
+            gross.deleteLater()
+        for ablage in (self._an, self._zustand_vorher, self._fehlt, self._weg, self._ausweich):
+            ablage.pop(s, None)
+        for menge in (self._neu_einstellen, self._hitze_gemeldet, self._prueft):
+            menge.discard(s)
+        if wer:
+            self._uebergangen.add(wer)
+            self.bekannte.vergessen(wer)
+        if k.art == "webcam":
+            self._hintergrund(k.schliessen, was=f"{k.name} freigeben")
+        elif k.gesichert:       # die Kamera im Handy schließen; antwortet es nicht, ist das hier gleich
+            self._hintergrund(k.ruhe, was=f"{k.name} in die Ruhe schicken", fehler=lambda _t: None)
+        if not still:
+            self.melden(f"{k.name} entfernt. " + ("„Webcams suchen“" if k.art == "webcam" else
+                        "„Aktualisieren“ oder „Adresse …“") + " holt das Gerät zurück.", "Kameras")
+        return True
+
+    def kopplung_vergessen(self, s: str) -> bool:
+        """Löscht den gemerkten Code. Das Handy bleibt als gefunden stehen und lässt sich über
+        „Koppeln …“ mit dem Code aus der App wieder verbinden."""
+        k = self.kameras.get(s)
+        if k is None or not getattr(k, "gesichert", False):
+            return False
+        ziel = (k.name, k.agent.host, k.agent.port, k.udp_port)
+        if not self.entfernen(s, still=True):
+            return False
+        Kopplungen().vergessen(k.kennung)
+        self._uebergangen.discard(self._ausweis(k))
+        self._ungekoppelt[k.kennung] = ziel
+        self._koppeln_knopf()
+        self.melden(f"Kopplung mit {k.name} gelöscht. Zum Verbinden „Koppeln …“ mit dem Code aus "
+                    "der App; das Handy hat seinen Code behalten.", "Kameras")
+        return True
+
+    def _suche_starten(self):
+        from ..kern.suche import Suche
+        return Suche(lambda fund: _senden(self._gefunden, fund))
+
+    def aktualisieren(self) -> None:
+        """Fragt das Netz neu ab und prüft jede Zeile. Haken, Objektiv und Fokus bleiben."""
+        self.melden("Aktualisieren: Netz neu abfragen, Geräte prüfen …", self._abschnitt_kameras())
+        self._uebergangen.clear()
+        for s in [s for s in self._weg if s in self._ausweich]:
+            self._umziehen(s, *self._ausweich[s])
+        if self.suche is not None:
+            # Was noch da ist, kündigt sich der neuen Suche wieder an; was weg ist, fällt heraus.
+            self._ungekoppelt.clear()
+            self._koppeln_knopf()
+            alt, self.suche = self.suche, None
+
+            def neu():
+                alt.beenden()
+                return self._suche_starten()
+
+            self._hintergrund(neu, fertig=lambda suche: setattr(self, "suche", suche),
+                              was="Netz neu abfragen")
+        self._bekannte_zeigen()
+        self._zustand_holen()
 
     def _objektiv_gewaehlt(self, s: str, wahl: QComboBox) -> None:
         kamera_id, zoom = wahl.currentData()
@@ -578,6 +908,7 @@ class Fenster(QMainWindow):
         if (kamera_id, zoom) == (k.kamera_id, k.zoom):
             return
         k.waehlen(kamera_id, zoom)
+        self._merken(s, kamera_id=kamera_id, zoom=zoom)
         self._neu_einstellen.add(s)
         if self._an.get(s):
             self._zustand(s, "nicht eingestellt")
@@ -587,18 +918,15 @@ class Fenster(QMainWindow):
     def grossbild_zeigen(self, s: str) -> Grossbild:
         gross = self._gross.get(s)
         if gross is None:
-            def rechnen(fn, wert, fertig):
-                aufgabe = _Aufgabe(fn, wert)
-                aufgabe.signale.fertig.connect(fertig)
-                aufgabe.signale.fehler.connect(lambda _t: fertig(None))
-                self._ausfuehren(aufgabe)
-
-            gross = self._gross[s] = Grossbild(self.kameras[s].name, rechnen, self)
+            gross = self._gross[s] = Grossbild(self.kameras[s].name, self.rechnen, self)
         gross.show()
         gross.raise_()
         return gross
 
     def _zustand(self, s: str, text: str) -> None:
+        if s in self._weg:      # steht auf „nicht erreichbar“; dieser Zustand gilt, wenn es wiederkommt
+            self._weg[s] = text
+            return
         zeile = self._zeile(s)
         if zeile is not None:
             self.tafel.item(zeile, 3).setText(text)
@@ -623,6 +951,9 @@ class Fenster(QMainWindow):
                         if self.laeuft else "Kameras lassen sich gleich wieder an- oder abwählen.")
             return
         self._an[s] = an
+        self._merken(s, an=an)
+        self._fehlt.pop(s, None)
+        self._erreichbar_zeigen(s)      # abgewählt wird nicht mehr gefragt; angewählt fragt neu
         bild.clear()
         if not an:
             self._zustand_vorher[s] = self.tafel.item(self._zeile(s), 3).text()
@@ -668,32 +999,111 @@ class Fenster(QMainWindow):
 
     @Slot(object)
     def _fund_aufnehmen(self, fund) -> None:
+        """Ein Handy kündigt sich im Netz an. Ein Gerät ist seine Kennung, nicht seine Adresse; die
+        alte App meldet keine, dort gilt ersatzweise der Name."""
+        if bekannte_ablage.ausweis(fund.kennung, fund.name) in self._uebergangen:
+            return
+        ziel = (fund.host, fund.port)
+        if any(k.art == "agent" and (k.agent.host, k.agent.port) == ziel for k in self.kameras.values()):
+            return
+        if any(adresse[:2] == ziel for adresse in self._ausweich.values()):
+            return
+        nummer = int(fund.protokoll) if fund.protokoll and fund.protokoll.isdigit() else None
         if fund.kennung:
             for s, k in self.kameras.items():
-                if getattr(k, "kennung", None) != fund.kennung:
-                    continue
-                if (k.agent.host, k.agent.port) != (fund.host, fund.port):
-                    # Dasselbe Handy unter neuer Adresse (WLAN neu verbunden). Das Zertifikat wird
-                    # beim nächsten Kontakt wieder verlangt; eine falsche Ankündigung bekäme nichts.
-                    alt = k.adresse()
-                    k.adresse_aendern(fund.host, fund.port, fund.udp_port)
-                    zeile = self._zeile(s)
-                    if zeile is not None:
-                        self.tafel.item(zeile, 2).setText(k.adresse())
-                    self.melden(f"{k.name}: neue Adresse {k.adresse()} (vorher {alt}).", "Kameras")
-                return
+                if getattr(k, "kennung", None) == fund.kennung:
+                    self._adresse_pruefen(s, fund, nummer, sonst_neu=False)
+                    return
             if fund.kennung in self._ungekoppelt:
                 name = self._ungekoppelt[fund.kennung][0]
                 self._ungekoppelt[fund.kennung] = (name, fund.host, fund.port, fund.udp_port)
                 return
-        if f"agent:{fund.host}:{fund.port}" in self.kameras:
-            return
-        nummer = int(fund.protokoll) if fund.protokoll and fund.protokoll.isdigit() else None
+        else:
+            for s, k in self.kameras.items():
+                if k.art == "agent" and not k.gesichert and k.name == fund.name:
+                    self._adresse_pruefen(s, fund, nummer, sonst_neu=True)
+                    return
         if nummer is not None and nummer not in protokoll.UNTERSTUETZT:
             self.melden(f"{fund.name}: Protokoll {fund.protokoll}, der Leitstand kann "
                         f"{' und '.join(map(str, protokoll.UNTERSTUETZT))}", "Kameras")
             return
         self._agent_verbinden(fund.host, fund.port, fund.udp_port, nummer=nummer)
+
+    def _adresse_pruefen(self, s: str, fund, nummer: int | None, sonst_neu: bool) -> None:
+        """Ein Handy aus der Liste meldet sich unter einer zweiten Adresse. Antwortet die alte noch,
+        bleibt sie (kein Hin und Her, wenn es in zwei Netzen zugleich hängt), und die neue ist die
+        Ausweiche. Antwortet sie nicht, zieht die Zeile um. `sonst_neu`: alte App, nur am Namen
+        erkannt; antwortet die alte Adresse, ist es ein zweites Handy mit demselben Namen."""
+        neu = (fund.host, fund.port, fund.udp_port)
+        if s in self._weg:
+            self._umziehen(s, *neu)
+            return
+        if s in self._prueft:
+            return
+        self._prueft.add(s)
+
+        def fertig(antwortet):
+            self._prueft.discard(s)
+            if s not in self.kameras:
+                return
+            if not antwortet:
+                self._umziehen(s, *neu)
+            elif sonst_neu:
+                self._agent_verbinden(fund.host, fund.port, fund.udp_port, nummer=nummer)
+            else:
+                self._ausweich[s] = neu
+
+        aufgabe = _Aufgabe(self.kameras[s].erreichbar)
+        aufgabe.signale.fertig.connect(fertig)
+        aufgabe.signale.fehler.connect(lambda _t: fertig(False))
+        self._ausfuehren(aufgabe)
+
+    def _umziehen(self, s: str, host: str, port: int, udp_port: int | None) -> None:
+        """Dasselbe Handy unter neuer Adresse. Bei Protokoll 2 wird das Zertifikat beim nächsten
+        Kontakt wieder verlangt; eine falsche Ankündigung bekäme nichts."""
+        k = self.kameras[s]
+        alt = k.adresse()
+        k.adresse_aendern(host, port, udp_port)
+        self._ausweich.pop(s, None)
+        self._fehlt.pop(s, None)
+        zeile = self._zeile(s)
+        if zeile is not None:
+            self.tafel.item(zeile, 2).setText(k.adresse())
+        self._merken(s, host=host, port=port, udp_port=k.udp_port)
+        self.melden(f"{k.name}: neue Adresse {k.adresse()} (vorher {alt}).", self._abschnitt_kameras())
+        self._zustand_holen()
+
+    def _erreichbar_zeigen(self, s: str) -> bool:
+        """Hebt „nicht erreichbar“ auf; gibt zurück, ob die Zeile so stand."""
+        if s not in self._weg:
+            return False
+        vorher = self._weg.pop(s)
+        zeile = self._zeile(s)
+        if zeile is not None:
+            self.tafel.item(zeile, 3).setText(vorher)
+            self._faerben(zeile, False)
+        bild = self.vorschauen.get(s)
+        if bild is not None:
+            bild.setText(self.kameras[s].name)
+            bild.setStyleSheet(BILD_AN)
+        return True
+
+    def _nicht_erreichbar_zeigen(self, s: str) -> None:
+        """Die Zeile bleibt, mit Haken, Objektiv und Fokus; kommt das Handy wieder, geht es weiter."""
+        zeile = self._zeile(s)
+        if zeile is None or s in self._weg:
+            return
+        k = self.kameras[s]
+        self._weg[s] = self.tafel.item(zeile, 3).text()
+        self.tafel.item(zeile, 3).setText("nicht erreichbar")
+        self.tafel.item(zeile, 4).setText("")
+        self._faerben(zeile, True)
+        bild = self.vorschauen[s]
+        bild.clear()
+        bild.setText(f"{k.name}\nnicht erreichbar")
+        bild.setStyleSheet(BILD_AUS)
+        self.melden(f"{k.name} ({k.adresse()}) antwortet nicht. Die Zeile bleibt; kommt das Handy "
+                    "wieder, geht es weiter.", self._abschnitt_kameras())
 
     def adresse_eingeben(self) -> None:
         text, ok = QInputDialog.getText(self, "Handy hinzufügen", "IP:Port (wie in der App angezeigt)",
@@ -709,13 +1119,16 @@ class Fenster(QMainWindow):
         self._agent_verbinden(host, int(port), None, gleich_koppeln=True)
 
     def _agent_verbinden(self, host: str, port: int, udp_port: int | None, code: str | None = None,
-                         nummer: int | None = None, gleich_koppeln: bool = False) -> None:
+                         nummer: int | None = None, gleich_koppeln: bool = False,
+                         bekannt: str | None = None) -> None:
         """`gleich_koppeln`: Fehlt die Kopplung, sofort nach dem Code fragen (Adresse von Hand).
         Bei Funden aus dem Netz nicht: Ein Dialog soll nicht ungefragt aufgehen, etwa mitten in
-        einer Aufnahme; dafür gibt es den Knopf „Koppeln …“."""
+        einer Aufnahme; dafür gibt es den Knopf „Koppeln …“. `bekannt`: Ausweis des gemerkten
+        Handys, das unter dieser Adresse zuletzt stand."""
         if (host, port) in self._verbindet:
             return
         self._verbindet.add((host, port))
+        platz = PLATZ + bekannt if bekannt else None
 
         def verbinden():
             try:
@@ -728,19 +1141,38 @@ class Fenster(QMainWindow):
             if isinstance(k, KopplungNoetig):
                 self._ungekoppelt[k.kennung] = (k.name, host, port, udp_port)
                 self._koppeln_knopf()
-                self.melden(f"{host}:{port}: {k} („Koppeln …“).", "Kameras")
+                self.melden(f"{host}:{port}: {k} („Koppeln …“).", self._abschnitt_kameras())
+                if platz in self._platz:
+                    self._zustand(platz, "nicht gekoppelt")
                 if gleich_koppeln:
                     self.koppeln()
                 return
             self._ungekoppelt.pop(getattr(k, "kennung", None), None)
             self._koppeln_knopf()
             self.kamera_hinzufuegen(k, f"{host}:{port}")
+            if platz in self._platz:        # unter der gemerkten Adresse stand ein anderes Gerät
+                self._zustand(platz, "nicht erreichbar")
 
         def fehler(text):
             self._verbindet.discard((host, port))
-            self.melden(f"{host}:{port}: {text.splitlines()[0]}", "Kameras")
+            if platz is None:
+                self.melden(f"{host}:{port}: {text.splitlines()[0]}", self._abschnitt_kameras())
+            elif platz in self._platz:
+                self._zustand(platz, "nicht erreichbar")
+                name = self.tafel.item(self._zeile(platz), 0).text()
+                self.melden(f"{name}: unter der gemerkten Adresse {host}:{port} nicht erreichbar. "
+                            "Die Suche im Netz läuft weiter; „Aktualisieren“ fragt neu.",
+                            self._abschnitt_kameras())
 
-        self._hintergrund(verbinden, fertig=fertig, fehler=fehler, was=f"Verbinden mit {host}:{port}")
+        if bekannt:
+            # Gemerkte Adressen können tot sein (anderes WLAN): im Stillen probieren, die Knöpfe
+            # bleiben frei; die Zeile zeigt „gesucht …“.
+            aufgabe = _Aufgabe(verbinden)
+            aufgabe.signale.fertig.connect(fertig)
+            aufgabe.signale.fehler.connect(fehler)
+            self._ausfuehren(aufgabe)
+        else:
+            self._hintergrund(verbinden, fertig=fertig, fehler=fehler, was=f"Verbinden mit {host}:{port}")
 
     def _koppeln_knopf(self) -> None:
         anzahl = len(self._ungekoppelt)
@@ -767,7 +1199,15 @@ class Fenster(QMainWindow):
 
     # ------------------------------------------------------------------ Ablauf
 
-    def _einstellung(self) -> Einstellung:
+    def _fehlende_melden(self, kameras: list[Kamera], abschnitt: str) -> bool:
+        fehlen = [k.name for k in kameras if k.schluessel() in self._weg]
+        if fehlen:
+            self.melden(f"{', '.join(fehlen)}: nicht erreichbar. Den Haken wegnehmen, oder warten, "
+                        "bis das Handy wieder da ist („Aktualisieren“ fragt sofort).", abschnitt)
+        return bool(fehlen)
+
+    def _einstellung(self, vorschau: bool | None = None) -> Einstellung:
+        """`vorschau`: Vorschau während der Aufnahme, unabhängig vom Haken (das Kalibrierfenster braucht sie)."""
         b, h = self.aufloesung.currentData()
         rate = self.bildrate.currentData()
         return Einstellung(breite=b, hoehe=h, bildrate=rate, bitrate=self.bitrate.currentData(),
@@ -775,13 +1215,35 @@ class Fenster(QMainWindow):
                            belichtung_max_ns=self.belichtung.currentData(),
                            vorschau_breite=VORSCHAU_BREITE,
                            vorschau_aufnahme_jedes=max(1, round(rate / VORSCHAU_JE_S))
-                           if self.vorschau_an.isChecked() else 0,
+                           if (self.vorschau_an.isChecked() if vorschau is None else vorschau) else 0,
                            ruhe_nach_s=self.ruhe.currentData())
+
+    def eingestellt_zeigen(self, kameras: list[Kamera], ergebnis: dict, ort: str | None,
+                           fuer_kalibrierung: bool = False) -> bool:
+        """Trägt ein, was die Kameras auf „einstellen“ geantwortet haben; wahr, wenn alle eingestellt
+        sind. `fuer_kalibrierung`: vom Kalibrierfenster, mit kurzer Belichtung."""
+        self._eingestellt_fuer = ort
+        self._fuer_kalibrierung = fuer_kalibrierung
+        alle = True
+        for k in kameras:
+            r = ergebnis[k.schluessel()]
+            if isinstance(r, Exception):
+                alle = False
+                self._zustand(k.schluessel(), "Fehler")
+                self.melden(f"{k.name}: Fehler: {r}")
+            else:
+                self._neu_einstellen.discard(k.schluessel())
+                self._zustand(k.schluessel(), f"eingestellt, {r.get('bildrate')} Bilder/s")
+                self.melden(f"{k.name}: {einstellung_text(r)}")
+        self.kalibrierung_zeigen()      # der Fokus kann neu gemerkt sein
+        return alle
 
     def einstellen(self) -> None:
         kameras = self.gewaehlt()
         if not kameras:
             self.melden("Keine Kamera gewählt.", "Einstellen")
+            return
+        if self._fehlende_melden(kameras, "Einstellen"):
             return
         sitzung = Sitzung(Path(self.ziel.text()), kameras, ort=self.gewaehlter_ort())
         e = self._einstellung()
@@ -790,16 +1252,7 @@ class Fenster(QMainWindow):
                     + (f", Ort „{sitzung.ort}“ …" if sitzung.ort else ", ohne Ort …"))
 
         def fertig(ergebnis):
-            self._eingestellt_fuer = sitzung.ort
-            for k in kameras:
-                r = ergebnis[k.schluessel()]
-                if isinstance(r, Exception):
-                    self._zustand(k.schluessel(), "Fehler")
-                    self.melden(f"{k.name}: Fehler: {r}")
-                else:
-                    self._neu_einstellen.discard(k.schluessel())
-                    self._zustand(k.schluessel(), f"eingestellt, {r.get('bildrate')} Bilder/s")
-                    self.melden(f"{k.name}: {einstellung_text(r)}")
+            self.eingestellt_zeigen(kameras, ergebnis, sitzung.ort)
 
         def reste_dann_einstellen(e):
             self._stand_senden("Reste früherer Aufnahmen auf den Geräten prüfen")
@@ -813,10 +1266,17 @@ class Fenster(QMainWindow):
         if not kameras:
             self.melden("Keine Kamera gewählt.", "Aufnahme")
             return
+        if self._fehlende_melden(kameras, "Aufnahme"):
+            return
         if self._eingestellt_fuer is not False and self._eingestellt_fuer != self.gewaehlter_ort():
             # sonst nähme das Handy mit dem Fokus des vorigen Orts auf
             self.melden("Der Ort ist seit dem Einstellen gewechselt: erst „Einstellen“, dann Start.",
                         "Aufnahme")
+            return
+        if self._fuer_kalibrierung:
+            # sonst nähme das Handy mit der kurzen Belichtung des Kalibrierens auf
+            self.melden("Die Kameras sind noch für das Kalibrieren eingestellt (kurze Belichtung): "
+                        "erst „Einstellen“, dann Start.", "Aufnahme")
             return
         aus_gewesen = [k.name for k in kameras if k.schluessel() in self._neu_einstellen]
         if aus_gewesen:
@@ -855,6 +1315,9 @@ class Fenster(QMainWindow):
 
     def stoppen(self) -> None:
         if not self.laeuft:
+            return
+        if self._kalibrier is not None and self._kalibrier.schritt is not None:
+            self._kalibrier.beenden()       # die laufende Aufnahme gehört einem Schritt des Kalibrierens
             return
         sitzung = self.sitzung
         loeschen = self.loeschen.isChecked()
@@ -899,6 +1362,8 @@ class Fenster(QMainWindow):
                 continue
             if s in self._neu_einstellen:       # Kamera zu (aus, Ruhe) oder anderes Objektiv gewählt
                 continue
+            if s in self._weg:                  # nicht erreichbar: nur der Puls fragt weiter
+                continue
             if s in self._vorschau_unterwegs:  # langsames Handy: nicht stapeln
                 continue
             self._vorschau_unterwegs.add(s)
@@ -918,6 +1383,8 @@ class Fenster(QMainWindow):
         gross = self._gross.get(s)
         if gross is not None and gross.isVisible():
             gross.zeigen(daten)
+        if self._kalibrier is not None:
+            self._kalibrier.vorschau(s, daten)
 
     # ------------------------------------------------------------------ Akku, Wärme, Ruhe
 
@@ -936,10 +1403,19 @@ class Fenster(QMainWindow):
         zeile = self._zeile(s)
         if zeile is None:
             return
+        if s not in self.kameras or not self._an.get(s):
+            return
         if z is None:
-            self.tafel.item(zeile, 4).setText("nicht erreichbar")
+            self._fehlt[s] = self._fehlt.get(s, 0) + 1
+            if s in self._ausweich:             # das Handy hat sich schon unter einer zweiten Adresse gemeldet
+                self._umziehen(s, *self._ausweich[s])
+            elif self._fehlt[s] >= FEHLT_AB:
+                self._nicht_erreichbar_zeigen(s)
             return
         k = self.kameras[s]
+        self._fehlt.pop(s, None)
+        if self._erreichbar_zeigen(s):
+            self.melden(f"{k.name} ist wieder erreichbar.", self._abschnitt_kameras())
         teile = [f"{z['akku']:.0%}"] if isinstance(z.get("akku"), (int, float)) else []
         if isinstance(z.get("akku_temperatur_c"), (int, float)):
             teile.append(f"{z['akku_temperatur_c']:.0f} °C")

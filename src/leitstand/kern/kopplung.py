@@ -57,16 +57,19 @@ class Kopplungen:
         with self._sperre:
             alle = self._lesen()
             alle[kennung] = {"name": name, "fingerabdruck": fingerabdruck, "code": code}
-            self.datei.parent.mkdir(parents=True, exist_ok=True)
-            teil = self.datei.with_name(self.datei.name + ".teil")
-            # erst mit engen Rechten anlegen, dann füllen: der Code steht nie lesbar für andere da
-            with os.fdopen(os.open(teil, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w",
-                           encoding="utf-8") as f:
-                json.dump(alle, f, ensure_ascii=False, indent=2)
-            teil.replace(self.datei)
+            self._schreiben(alle)
+
+    def _schreiben(self, alle: dict[str, dict]) -> None:
+        self.datei.parent.mkdir(parents=True, exist_ok=True)
+        teil = self.datei.with_name(self.datei.name + ".teil")
+        # erst mit engen Rechten anlegen, dann füllen: der Code steht nie lesbar für andere da
+        with os.fdopen(os.open(teil, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w",
+                       encoding="utf-8") as f:
+            json.dump(alle, f, ensure_ascii=False, indent=2)
+        teil.replace(self.datei)
 
     def vergessen(self, kennung: str) -> None:
         with self._sperre:
             alle = self._lesen()
             if alle.pop(kennung, None) is not None:
-                self.datei.write_text(json.dumps(alle, ensure_ascii=False, indent=2), encoding="utf-8")
+                self._schreiben(alle)

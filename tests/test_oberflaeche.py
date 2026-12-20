@@ -288,11 +288,12 @@ def test_koppeln_ueber_den_knopf(tmp_path):
         assert warten(lambda: f.tafel.rowCount() == 1)
         assert f.k_koppeln.text() == "Koppeln …" and not f.k_koppeln.isEnabled()
         assert Kopplungen().holen(neu.kennung)["code"] == neu.code
-        # dasselbe Handy noch einmal gefunden, unter anderem Namen der Adresse: keine zweite Zeile, neue Adresse
+        # dasselbe Handy noch einmal gefunden, unter einer zweiten Adresse: keine zweite Zeile; die
+        # erste Adresse bleibt, solange sie antwortet (Umzug: tests/test_geraeteliste.py)
         f._fund_aufnehmen(Fund("Neu", "localhost", neu.http_port, neu.udp_port, "2", neu.kennung))
-        assert f.tafel.rowCount() == 1 and f.tafel.item(0, 2).text() == f"localhost:{neu.http_port}"
-        assert "neue Adresse" in f.protokoll.toPlainText()
-        f._zustand_holen()                                            # geht auch über die neue Adresse
+        assert warten(lambda: f._ausweich, 10)
+        assert f.tafel.rowCount() == 1 and f.tafel.item(0, 2).text() == f"127.0.0.1:{neu.http_port}"
+        f._zustand_holen()
         assert warten(lambda: f.tafel.item(0, 4).text() == "100%, 30 °C", 5), f.tafel.item(0, 4).text()
     finally:
         f.close()

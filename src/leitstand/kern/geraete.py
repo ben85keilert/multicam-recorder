@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import protokoll, uhr
-from .agent import Agent, NichtGekoppelt
+from .agent import Agent, AgentFehler, NichtGekoppelt
 from .kopplung import KopplungFehler, KopplungNoetig, Kopplungen
 
 
@@ -174,8 +174,26 @@ class AgentKamera(Kamera):
     def schluessel(self) -> str:
         return self._schluessel
 
+    def schluessel_aendern(self, schluessel: str) -> None:
+        """Für die Liste des Leitstands: wenn ein anderes Gerät den Schlüssel schon trägt (es ist
+        unter dieser Adresse zuerst gesehen worden und inzwischen umgezogen)."""
+        self._schluessel = schluessel
+
     def adresse(self) -> str:
         return f"{self.agent.host}:{self.agent.port}"
+
+    def erreichbar(self, zeitlimit_s: float = 2.0) -> bool:
+        """Antwortet dieses Gerät unter seiner Adresse? Ein anderes Zertifikat dort ist ein anderes
+        Gerät, also nein."""
+        try:
+            self.agent._json("GET", "zustand", zeitlimit_s=zeitlimit_s)
+        except NichtGekoppelt:
+            return True
+        except KopplungFehler:
+            return False
+        except AgentFehler as fehler:
+            return fehler.status is not None
+        return True
 
     def adresse_aendern(self, host: str, port: int, udp_port: int | None = None) -> None:
         """Dasselbe Gerät unter neuer Adresse (WLAN neu verbunden). Kopplung und Zertifikat bleiben
