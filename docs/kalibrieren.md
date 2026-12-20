@@ -67,8 +67,7 @@ mitsehen“, letzter Absatz). Darum verlangt das Hauptfenster nach dem Kalibrier
 **Zu dunkel bei 5 ms:** Kann der Sensor eines Handys die kurze Belichtung nicht ausgleichen,
 wird sein Bild dunkel, und das Blatt wird dort nur noch nah vor der Kamera erkannt (Ben,
 20.12.2026, Xiaomi 21081111RG im Wohnzimmer; die Lage kam damit falsch heraus). Das
-Kalibrierfenster sieht das an der Antwort des Handys (`helligkeit`, App ab dem Release nach
-v0.2.0) und lässt dann nur dieses Handy länger belichten, so lang wie nötig, höchstens 20 ms;
+Kalibrierfenster sieht das an der Antwort des Handys (`helligkeit`, App ab v0.3.0) und lässt dann nur dieses Handy länger belichten, so lang wie nötig, höchstens 20 ms;
 es steht im Protokoll. Länger belichtet verwischt das bewegte Blatt mehr: dort langsamer
 bewegen. Die 20 ms sind eine Vorgabe, an keinem Handy gemessen. Bleibt ein Bild trotzdem zu
 dunkel, hilft mehr Licht oder „je Kamera …“ im Hauptfenster (Abschnitt „Einstellungen je
@@ -233,8 +232,8 @@ was das Handy danach meldet, mit der erreichten Helligkeit. Ein von Hand gesetzt
 wie ein neu gemessener: Die Zeilen von Optik und Lage zeigen danach „Fokus seither neu
 gemessen: wiederholen“, und das Hauptfenster steht auf „gemerkten Wert nehmen“. Beim
 Kalibrieren gelten Helligkeit und Verstärkung der Kamera mit; die Belichtung geht dort immer
-von höchstens 5 ms aus. Helligkeit und Verstärkung brauchen die App ab dem Release nach
-v0.2.0; an keinem Handy geprüft (Stand 20.12.2026).
+von höchstens 5 ms aus. Helligkeit und Verstärkung brauchen die App ab v0.3.0
+(Release vom 20.12.2026); an keinem Handy geprüft (Stand 20.12.2026).
 
 ## Ergebnis
 
