@@ -78,6 +78,13 @@ Abdeckung öffnet sich von selbst. Der Schritt endet, wenn dort 80 % der Felder 
 frühestens nach 30 s (das Kippen zählt die Abdeckung nicht mit) und spätestens nach 90 s, oder
 mit „Schritt beenden und rechnen“.
 
+Liefert die Kamera während der Aufnahme kein Vorschaubild, sagt das Kalibrierfenster es oben
+und im Schritt, öffnet kein großes Bild und nimmt 45 s auf; das Blatt wird dann ohne Bild
+geführt. So ist es bei der alten App (Protokoll 1), die auch die kurze Belichtung nicht kennt
+(Xiaomi 21081111RG, 20.12.2026: 10 ms statt 5 ms, `aufnahme.json` von
+`2026-12-20_095401_kal_optik`). Besser erst die App aktualisieren (`android/README.md`,
+„Aktualisieren“).
+
 - **Abstand:** 0,6–1 m vor der Kamera. Das Blatt ist ganz im Bild und füllt etwa ein Drittel
   bis die Hälfte davon.
 - **Dauer:** 30–40 s je Kamera.
@@ -243,6 +250,7 @@ bleiben, auch die Kalibrierdatei, die ihnen schon zugeordnet ist.
 | „Bodenblatt nur an … Stelle(n) oder in einer Linie“ | drei Stellen im Dreieck, weiter auseinander |
 | „Bodenblatt in keinem Bild von zwei Kameras zugleich gesehen“ | Boden-Blatt näher an die Kameras, zur Seite treten; steht „passen nicht zur Lage“ dabei: Lage wiederholen |
 | „Das Bodenblatt misst … mm statt 168“ | eine Kamera wurde seit der Lage bewegt: Lage wiederholen, dann Boden |
+| Das große Bild bleibt schwarz, oder „kein Vorschaubild während der Aufnahme“ | alte App (Protokoll 1) auf diesem Handy: App aktualisieren; bis dahin das Blatt ohne Bild führen |
 | „kein Fokus gemerkt: erst Schritt 1“ | im Kalibrierfenster „1 Fokus“, „messen und merken“ |
 | „Erst die Optik von …“ / „Erst die Lage“ | die Schritte der Reihe nach |
 | „keine Optik gerechnet“ | im Protokoll steht der Grund je Kamera; meist die erste Zeile dieser Tabelle |

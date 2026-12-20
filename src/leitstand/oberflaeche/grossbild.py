@@ -72,10 +72,9 @@ class Grossbild(QWidget):
 
     def _erkannt(self, sicht) -> None:
         self._rechnet = False
-        if sicht is None:
-            return
-        self.sicht = sicht
-        self.abdeckung.aufnehmen(sicht)
+        self.sicht = sicht              # None: Erkennen gescheitert, dann wenigstens das Bild zeigen
+        if sicht is not None:
+            self.abdeckung.aufnehmen(sicht)
         self._malen()
 
     def _malen(self) -> None:
@@ -90,7 +89,7 @@ class Grossbild(QWidget):
                 return
             if self.spiegeln.isChecked():
                 bild = bild.transformed(QTransform().scale(-1, 1))
-            self.text.setText("")
+            self.text.setText("Tafel-Erkennung gescheitert: nur das Bild" if self.hilfe.isChecked() else "")
         self.bild.setPixmap(bild.scaled(self.bild.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
     def resizeEvent(self, ereignis) -> None:

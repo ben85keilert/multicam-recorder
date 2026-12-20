@@ -9,9 +9,15 @@ Vor dem ersten Schritt stellt das Fenster die Kameras selbst ein: gemerkter Foku
 Belichtung (`BELICHTUNG_NS`), damit das bewegte Blatt nicht verwischt. Danach verlangt das
 Hauptfenster vor einer Aufnahme wieder „Einstellen“.
 
-**Stand 20.12.2026: nur mit Attrappen und gezeichneten Videos geprüft
-(`tests/test_kalibrierfenster.py`), an keinem Handy.** Dauer und Schwellen unten sind Vorgaben
-aus `docs/kalibrieren.md`, keine Messwerte.
+Liefert eine Kamera während der Aufnahme kein Vorschaubild (alte App mit Protokoll 1, oder das
+Handy lehnt die Vorschau neben dem Video ab), sagt das Fenster es vorher und führt den Schritt
+ohne Bild: Die Optik läuft dann `OPTIK_BLIND_S`, das große Bild bleibt zu.
+
+**Stand 20.12.2026:** mit Attrappen und gezeichneten Videos geprüft
+(`tests/test_kalibrierfenster.py`). An Handys ist nur der Schritt Optik gelaufen (Ben,
+20.12.2026, Pixel 10 mit Protokoll 2 und Xiaomi 21081111RG mit der alten App; Befund in
+`android/README.md`, Prüfliste 14). Dauer und Schwellen unten sind Vorgaben aus
+`docs/kalibrieren.md`, keine Messwerte.
 """
 
 from __future__ import annotations
@@ -33,6 +39,7 @@ BELICHTUNG_NS = 5_000_000       # höchstens so lange belichten, wie „kurz“ 
 OPTIK_ABDECKUNG = 0.8           # Anteil der Felder im Vorschaubild, ab dem die Optik von selbst endet
 OPTIK_FRUEHESTENS_S = 30        # … aber nicht vorher: Das Kippen der Tafel zählt die Abdeckung nicht mit
 OPTIK_HOECHSTENS_S = 90
+OPTIK_BLIND_S = 45              # Optik ohne Vorschaubild während der Aufnahme: feste Dauer
 LAGE_S = 60
 BODEN_S = 45
 ZUGLEICH_S = 0.7                # so alt darf das Vorschaubild der anderen Kamera sein, um als „zugleich“ zu zählen
@@ -123,6 +130,12 @@ class Kalibrierfenster(QWidget):
             "macht selbst eine kurze Aufnahme und rechnet. Kameras so aufstellen, wie sie später "
             "filmen; <b>ab der Lage nicht mehr berühren</b>. Zum Aufnehmen danach im Hauptfenster "
             "„Einstellen“, dann Start.")
+        alt = [k.name for k in kameras if k.art == "agent" and not k.gesichert]
+        if alt:
+            self.kopf.setText(self.kopf.text() + (
+                f"<br><b>{', '.join(alt)}: alte App (Protokoll 1).</b> Sie liefert während der Aufnahme "
+                "kein Vorschaubild und kennt die kurze Belichtung nicht: Das Blatt lässt sich dort nicht "
+                "am Bildschirm führen und verwischt leichter. Besser erst die App aktualisieren."))
         try:
             stand = f.kalibrier_stand()
             gemerkt = fokus_ablage.laden(orte.ordner(Path(f.ziel.text()), ort))
@@ -185,7 +198,11 @@ class Kalibrierfenster(QWidget):
         if s is None or s["phase"] != "aufnahme":
             return
         seit = max(0.0, time.monotonic() - s["beginn"])
-        if s["art"] == "optik":
+        if s["art"] == "optik" and s["gross"] is None:
+            text = (f"noch {max(0.0, OPTIK_BLIND_S - seit):.0f} s · {s['blind'][0]} liefert während der "
+                    "Aufnahme kein Vorschaubild: Die Abdeckung lässt sich nicht mitzählen")
+            ende = seit >= OPTIK_BLIND_S
+        elif s["art"] == "optik":
             abdeckung = s["gross"].abdeckung
             text = (f"{int(abdeckung.raster.sum())} von {abdeckung.raster.size} Feldern abgedeckt · seit "
                     f"{seit:.0f} s · endet von selbst ab {OPTIK_ABDECKUNG:.0%}, frühestens nach "
@@ -194,7 +211,9 @@ class Kalibrierfenster(QWidget):
         else:
             dauer = LAGE_S if s["art"] == "lage" else BODEN_S
             text = (f"noch {max(0.0, dauer - seit):.0f} s · Blatt in zwei Kameras zugleich gesehen: "
-                    f"{self._zugleich} Vorschaubilder")
+                    f"{self._zugleich} Vorschaubilder"
+                    + (f" (ohne {', '.join(s['blind'])}: kein Vorschaubild während der Aufnahme)"
+                       if s["blind"] else ""))
             ende = seit >= dauer
         self.anleitung.setText(f"● {s['titel']}: {ANLEITUNG[s['art']]}\n{text}")
         if ende:
@@ -362,7 +381,14 @@ class Kalibrierfenster(QWidget):
         for k in s["sitzung"].kameras:
             f._zustand(k.schluessel(), "Aufnahme")
         self._gesehen, self._zugleich = {}, 0
-        if s["art"] == "optik":
+        s["blind"], s["gross"] = [k.name for k in s["sitzung"].kameras if not k.vorschau_in_aufnahme()], None
+        for k in s["sitzung"].kameras:
+            if not k.vorschau_in_aufnahme():
+                f.melden(f"{k.name}: kein Vorschaubild während der Aufnahme" + (
+                    " (alte App, Protokoll 1; auch die kurze Belichtung gilt dort nicht). App aktualisieren."
+                    if k.art == "agent" and not k.gesichert else
+                    " (das Handy liefert neben dem Video keine Vorschau)."))
+        if s["art"] == "optik" and not s["blind"]:
             gross = f.grossbild_zeigen(s["sitzung"].kameras[0].schluessel())
             gross.hilfe.setChecked(True)
             gross.zuruecksetzen()

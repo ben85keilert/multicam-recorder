@@ -229,3 +229,33 @@ def test_ort_loeschen_und_aufnehmen_ohne_kalibrierung(tmp_path, attrappe):
     finally:
         f.close()
         app.processEvents()
+
+
+def test_alte_app_ohne_vorschau_in_der_aufnahme(tmp_path, monkeypatch):
+    """Protokoll 1 liefert während der Aufnahme kein Vorschaubild (Ben, 20.12.2026, Xiaomi mit der
+    alten App: das große Bild blieb schwarz). Das Fenster sagt es vorher, öffnet kein großes Bild
+    und beendet die Optik nach fester Zeit."""
+    app = QApplication.instance() or QApplication([])
+    alt = Attrappe(tmp_path / "alt", name="Altes Handy", nummer=1).starten()
+    f = Fenster(ziel=tmp_path / "ablage", suchen=False)
+    handy = "agent:127.0.0.1:%d" % alt.http_port
+    try:
+        f.kamera_hinzufuegen(AgentKamera("127.0.0.1", alt.http_port), "lokal")
+        f.aufloesung.setCurrentIndex(2)
+        f.ort_anlegen("Raum")
+        k = f.kalibrieren_zeigen()
+        assert "Altes Handy: alte App (Protokoll 1)" in k.kopf.text()
+        k.fokus_messen()
+        assert warten(lambda: fertig(f, k) and k.status[("fokus", None)].text().startswith("✓"))
+        monkeypatch.setattr(kalibrierfenster, "OPTIK_BLIND_S", 2)
+        k.knoepfe[("optik", handy)].click()
+        assert warten(lambda: f.laeuft and k.schritt["phase"] == "aufnahme")
+        assert handy not in f._gross and k.schritt["gross"] is None
+        assert warten(lambda: "Altes Handy liefert während der Aufnahme kein Vorschaubild" in k.anleitung.text(), 3)
+        assert "kein Vorschaubild während der Aufnahme (alte App, Protokoll 1" in f.protokoll.toPlainText()
+        assert warten(lambda: fertig(f, k), 40), f.protokoll.toPlainText()      # endet von selbst
+        assert "keine Optik gerechnet" in k.anleitung.text() and not list((tmp_path / "ablage").glob("*_kal_*"))
+    finally:
+        f.close()
+        app.processEvents()
+        alt.beenden()
