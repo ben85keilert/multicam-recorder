@@ -50,18 +50,18 @@ $D = 1/s$ Abstand in Dioptrien.
 
 | Größe | Formel | Kapitel |
 |---|---|---|
-| Belichtung auf dem Sensor | $H = 0{,}65\,L\,t/N^2$ | 1 |
+| Belichtung auf dem Sensor | $H = 0{,}65 L t/N^2$ | 1 |
 | Rauschabstand eines Pixels | $\mu_e/\sqrt{\sigma_d^2 + \mu_e}$ | 1 |
-| Belichtungsgleichung | $N^2/t = E\,S/250$ | 1 |
+| Belichtungsgleichung | $N^2/t = E S/250$ | 1 |
 | Bildwinkel | $\alpha = 2\arctan\bigl(w/(2f)\bigr)$ | 2 |
 | Äquivalenz | Brennweite und Blendenzahl mal Formatfaktor | 2 |
-| Beugungsscheibchen | $d = 2{,}44\,\lambda\,N$ | 2 |
+| Beugungsscheibchen | $d = 2{,}44 \lambda N$ | 2 |
 | Unschärfe durch Fehlfokus, in Pixeln | $f_\mathrm{px}\cdot A\cdot \Delta D$ | 3 |
-| hyperfokale Entfernung | $H = f^2/(N\,c)$ | 3 |
-| Bewegungsunschärfe, in Pixeln | $f_\mathrm{px}\,v\,t/Z$ | 4 |
+| hyperfokale Entfernung | $H = f^2/(N c)$ | 3 |
+| Bewegungsunschärfe, in Pixeln | $f_\mathrm{px} v t/Z$ | 4 |
 | Rest des Flimmerns | $\sin(\pi f t)/(\pi f t)$, als Betrag | 4 |
-| Lochkamera | $u = f_x\,X/Z + c_x$ | 5 |
-| nötiger Lichtstrom | $\Phi = E\,A_\mathrm{Raum}/\eta$ | 8 |
+| Lochkamera | $u = f_x X/Z + c_x$ | 5 |
+| nötiger Lichtstrom | $\Phi = E A_\mathrm{Raum}/\eta$ | 8 |
 
 ## Wie die Aussagen gekennzeichnet sind
 

@@ -42,7 +42,7 @@ bei $D$ wird in der Bildweite $s'$ scharf abgebildet; auf dem Sensor entsteht st
 Scheibchen. Sein Durchmesser folgt aus dem Strahlensatz mit dem Durchmesser der Blendenöffnung
 $A = f/N$ ($N$ ist die Blendenzahl):
 
-$$b = A\,\frac{\lvert s' - s_0'\rvert}{s'} = A\,s_0'\,\lvert D - D_0\rvert \approx \frac{f^2}{N}\,\lvert D - D_0\rvert$$
+$$b = A \frac{\lvert s' - s_0'\rvert}{s'} = A s_0' \lvert D - D_0\rvert \approx \frac{f^2}{N} \lvert D - D_0\rvert$$
 
 Das mittlere Gleichheitszeichen gilt für die dünne Linse exakt (beide Bildweiten aus der
 Abbildungsgleichung einsetzen). Teilt man durch den Pixelabstand $p$, steht links die Unschärfe in
@@ -71,7 +71,7 @@ Prozent anders sein). Letzte Spalte: *eigene Rechnung*, `bilder/zeichnen.py`.
 „Scharf“ heißt: Das Scheibchen bleibt unter einem zulässigen Durchmesser $c$, dem
 Zerstreuungskreis. Aus $b \le c$ folgt mit der Formel oben
 
-$$\lvert D - D_0\rvert \le \frac{c\,N}{f^2} = \frac{1}{H}, \qquad H = \frac{f^2}{N\,c}$$
+$$\lvert D - D_0\rvert \le \frac{c N}{f^2} = \frac{1}{H}, \qquad H = \frac{f^2}{N c}$$
 
 $H$ ist die hyperfokale Entfernung. In Dioptrien ist der Schärfebereich also ein Band fester
 Breite um den Fokus, $D_0 \pm 1/H$. Zurück in Metern:
@@ -132,11 +132,11 @@ dem kleinen Blatt die Bildecken schlechter füllt.
 
 ## 3.5 Ein neuer Fokus ändert die Optik
 
-Beim Scharfstellen fährt die Linse vom Sensor weg; die Bildweite ist $s_0' \approx f\,(1 + f D_0)$.
+Beim Scharfstellen fährt die Linse vom Sensor weg; die Bildweite ist $s_0' \approx f (1 + f D_0)$.
 Die Brennweite in Pixeln, wie das Kalibrieren sie misst, ist genau diese Bildweite geteilt durch
 den Pixelabstand. Sie wächst also mit dem Fokus:
 
-$$\frac{\Delta f_\mathrm{px}}{f_\mathrm{px}} \approx f\,\Delta D_0$$
+$$\frac{\Delta f_\mathrm{px}}{f_\mathrm{px}} \approx f \Delta D_0$$
 
 Am Pixel 10 sind das 0,46 % je Dioptrie, rund 7 Pixel. Zwischen dem Fokus im Raum (0,27 dpt) und
 einem im Büro (0,80 dpt) liegen 3,7 Pixel in der Brennweite; am Rand des Bildes, 960 Pixel von der

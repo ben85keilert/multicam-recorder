@@ -103,9 +103,9 @@ Faktoren nicht ausgleichen; eine Seite des Bildes wird blau oder die andere oran
 Der Sensor ist linear: doppeltes Licht, doppelter Wert. Die Datei ist es nicht. Für sRGB lautet
 die Kodierung eines linearen Werts $C$ zwischen 0 und 1 [12]:
 
-$$C' = 12{,}92\,C \quad (C \le 0{,}0031308), \qquad C' = 1{,}055\,C^{1/2{,}4} - 0{,}055 \quad \text{sonst}$$
+$$C' = 12{,}92 C \quad (C \le 0{,}0031308), \qquad C' = 1{,}055 C^{1/2{,}4} - 0{,}055 \quad \text{sonst}$$
 
-Für Video nach Rec. 709 gilt eine ähnliche Kurve, $V = 1{,}099\,L^{0{,}45} - 0{,}099$ oberhalb
+Für Video nach Rec. 709 gilt eine ähnliche Kurve, $V = 1{,}099 L^{0{,}45} - 0{,}099$ oberhalb
 von $L = 0{,}018$ [13]. Die Kurven geben den dunklen Tönen mehr Stufen, weil das Auge dort feiner
 unterscheidet (*aus dem Gedächtnis, ungeprüft*). Mittleres Grau (18 % Reflexion) landet bei etwa
 118 von 255 [14].

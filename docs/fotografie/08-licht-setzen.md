@@ -38,7 +38,7 @@ schlechter Belichtungsmesser.
 **Den eigenen Raum schätzen.** Die Antwort auf „Einstellen“ nennt Belichtungszeit, ISO und Boost.
 Daraus folgt mit der Gleichung aus [Kapitel 1](01-licht-sensor-iso.md)
 
-$$E \approx \frac{250\,N^2}{S\,t}$$
+$$E \approx \frac{250 N^2}{S t}$$
 
 mit $S$ = ISO × Boost/100 und $t$ in Sekunden. Beispiel vom 20.12.2026 am Pixel 10: 5,0 ms,
 ISO 1654, Boost 145 ergibt rund 60 lx (*eigene Rechnung, grob;* das Pixel belichtet eher dunkler
@@ -72,7 +72,7 @@ dort, wo sich die Person bewegt und wo das Blatt geführt wird. Dann reichen 5 m
 **Wie viele Lampen.** Der nötige Lichtstrom ist Beleuchtungsstärke mal Fläche, geteilt durch den
 Anteil, der ankommt:
 
-$$\Phi = \frac{E\,A}{\eta}$$
+$$\Phi = \frac{E A}{\eta}$$
 
 Für 500 lx auf 12 m² sind das 6000 lm bei $\eta = 1$ und 12 000 lm, wenn die Hälfte ankommt
 (*Annahme;* bei indirektem Licht über eine weiße Decke eher weniger). Den Lichtstrom einer Lampe
@@ -97,7 +97,7 @@ Die Lichtqualität bestimmt sich aus der Größe der Lichtquelle im Verhältnis 
 Motiv: Je näher und größer, desto weicher; hartes Licht macht einen scharfen Übergang von Licht zu
 Schatten [4]. Geometrisch ist der Halbschatten hinter einer Kante so breit wie
 
-$$w \approx D\,\frac{a}{d}$$
+$$w \approx D \frac{a}{d}$$
 
 mit dem Durchmesser $D$ der Quelle, ihrem Abstand $d$ zur Kante und dem Abstand $a$ von der Kante
 zur Schattenfläche (*eigene Herleitung über den Strahlensatz*). Die Sonne ist riesig, aber weit

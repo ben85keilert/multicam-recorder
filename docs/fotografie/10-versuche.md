@@ -65,7 +65,7 @@ Wand ein Maßband entlang der langen Bildseite.
 **Durchführung:** Vorschau im Leitstand, ablesen, welche Strecke $W$ von Bildrand zu Bildrand
 sichtbar ist.
 
-**Erwartung:** $W = 1920\,d / f_\mathrm{px}$. Am Pixel 10 mit 1498 Pixeln sind das 2,56 m bei
+**Erwartung:** $W = 1920 d / f_\mathrm{px}$. Am Pixel 10 mit 1498 Pixeln sind das 2,56 m bei
 $d = 2$ m, am Xiaomi 11T mit 1754 Pixeln 2,19 m. Am Rand verschiebt die Verzeichnung das Ergebnis
 um wenige Prozent.
 
@@ -122,9 +122,9 @@ in `diagnose` aufnehmen.
 **Durchführung:** Mit 30 ms und mit 5 ms aufnehmen, einmal hochkant, einmal quer. In einem
 Einzelbild die Breite der verwischten Kante messen und ihre Neigung gegen die Senkrechte.
 
-**Erwartung:** Unschärfe $f_\mathrm{px}\,v\,t/Z$: am Pixel 10 bei 1 m/s in 1 m 45 Pixel bei 30 ms
+**Erwartung:** Unschärfe $f_\mathrm{px} v t/Z$: am Pixel 10 bei 1 m/s in 1 m 45 Pixel bei 30 ms
 und 7,5 Pixel bei 5 ms. Die Kante steht schräg, wenn der Stab quer zur Ausleserichtung läuft:
-Über die Bildhöhe in Ausleserichtung verschiebt sie sich um $f_\mathrm{px}\,v\,T_r/Z$, bei 10 ms
+Über die Bildhöhe in Ausleserichtung verschiebt sie sich um $f_\mathrm{px} v T_r/Z$, bei 10 ms
 Durchlaufzeit also um 15 Pixel. Hochkant und quer vertauschen, welche Bewegungsrichtung schert.
 
 ## Versuch 6: ISO-Skalen vergleichen (Kapitel 1)

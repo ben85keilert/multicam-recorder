@@ -19,7 +19,7 @@ Eine matte Fläche mit Reflexionsgrad $\rho$ unter der Beleuchtungsstärke $E$ (
 Leuchtdichte $L = \rho E/\pi$. Ein Objektiv mit Blendenzahl $N$ bildet sie ab, und auf dem Sensor
 kommt in der Belichtungszeit $t$ die Belichtung
 
-$$H = q\,\frac{L\,t}{N^2}, \qquad q \approx 0{,}65$$
+$$H = q \frac{L t}{N^2}, \qquad q \approx 0{,}65$$
 
 an, in Lux-Sekunden. Der Faktor $q$ fasst Geometrie ($\pi/4$), Durchlässigkeit des Objektivs und
 Randabfall zusammen; 0,65 ist der Wert, mit dem die Norm ISO 12232 und die CIPA rechnen [1][2].
@@ -62,7 +62,7 @@ Zahl ist Poisson-verteilt, die Varianz also gleich dem Mittel, $\sigma_e^2 = \mu
 $\sigma_d$ der Ausleseschaltung (Ausleserauschen, in Elektronen angegeben) und das
 Quantisierungsrauschen des Wandlers. Mit der Verstärkung $K$ in Digitalwerten je Elektron:
 
-$$\sigma_y^2 = K^2\,(\sigma_d^2 + \mu_e) + \sigma_q^2, \qquad \mathrm{SNR} = \frac{\mu_e}{\sqrt{\sigma_d^2 + \sigma_q^2/K^2 + \mu_e}}$$
+$$\sigma_y^2 = K^2 (\sigma_d^2 + \mu_e) + \sigma_q^2, \qquad \mathrm{SNR} = \frac{\mu_e}{\sqrt{\sigma_d^2 + \sigma_q^2/K^2 + \mu_e}}$$
 
 Zwei Grenzfälle: Bei viel Licht bleibt $\mathrm{SNR} = \sqrt{\mu_e}$, das Rauschen kommt vom Licht
 selbst und kein Sensor kann es unterbieten. Bei sehr wenig Licht bestimmt das Ausleserauschen, und
@@ -155,7 +155,7 @@ außer Helligkeit.
 
 Die Gleichung der Belichtungsmesser verbindet alles [18]:
 
-$$\frac{N^2}{t} = \frac{E\,S}{C}$$
+$$\frac{N^2}{t} = \frac{E S}{C}$$
 
 mit der Beleuchtungsstärke $E$ am Motiv in Lux, der ISO $S$ und einer Messkonstante $C$, für die
 bei flachem Messfühler 250 üblich ist (nach ISO 2720, hier aus Wikipedia zitiert; die Norm selbst

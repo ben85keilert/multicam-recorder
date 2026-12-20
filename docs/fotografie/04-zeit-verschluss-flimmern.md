@@ -16,10 +16,10 @@
 ## 4.1 Bewegungsunschärfe
 
 Ein Punkt im Abstand $Z$, der sich mit der Geschwindigkeit $v$ quer zur Blickrichtung bewegt,
-wandert im Bild mit $f_\mathrm{px}\,v/Z$ Pixeln je Sekunde. Während der Belichtungszeit $t$
+wandert im Bild mit $f_\mathrm{px} v/Z$ Pixeln je Sekunde. Während der Belichtungszeit $t$
 verwischt er über
 
-$$b_\mathrm{px} = \frac{f_\mathrm{px}\,v\,t}{Z}$$
+$$b_\mathrm{px} = \frac{f_\mathrm{px} v t}{Z}$$
 
 Für das Pixel 10 im Video 1080p ($f_\mathrm{px} = 1498$, Kalibrierung vom 20.12.2026;
 *eigene Rechnung*, Geschwindigkeiten *angenommen*):
@@ -108,9 +108,9 @@ Was daraus folgt (*eigene Rechnungen*, $T_r$ jeweils angenommen):
   Zeile $T_r/3$: bei 20 ms Durchlaufzeit knapp 4 Pixel Scherung, bei 5 ms 1 Pixel. Die kurze
   Belichtung ändert daran nichts. „Langsam bewegen“ bleibt also auch bei 5 ms Belichtung richtig,
   und ein Kalibrierfehler von 0,7 Pixeln kann zum Teil daher kommen.
-- **Zeit je Bildpunkt.** Ein Punkt in der Zeile $y$ von $H$ Zeilen ist $T_r\,y/H$ nach der Zeit
+- **Zeit je Bildpunkt.** Ein Punkt in der Zeile $y$ von $H$ Zeilen ist $T_r y/H$ nach der Zeit
   des Bildes aufgenommen. Zwei Kameras sehen denselben Körperpunkt in verschiedenen Zeilen, also
-  zu Zeiten, die um bis zu $T_r$ auseinanderliegen. Der Ortsfehler ist höchstens $v\,T_r$: 5 mm
+  zu Zeiten, die um bis zu $T_r$ auseinanderliegen. Der Ortsfehler ist höchstens $v T_r$: 5 mm
   bei 0,5 m/s und 10 ms, 6 cm bei 3 m/s und 20 ms. Das liegt in derselben Größe wie der Rest, den
   der Zuschnitt zwischen zwei Handys lässt (bis zu einem halben Bild, 17 ms).
 - **Hochkant.** *Üblich, an den Geräten ungeprüft:* Die Zeilen liegen entlang der langen Seite des

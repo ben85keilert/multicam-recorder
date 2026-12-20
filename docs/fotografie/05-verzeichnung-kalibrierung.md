@@ -20,7 +20,7 @@ erklärt, was dabei gerechnet wird und warum die Anleitung verlangt, was sie ver
 
 Ein Punkt $(X, Y, Z)$ im Koordinatensystem der Kamera ($Z$ in Blickrichtung) wird auf
 
-$$x' = X/Z, \qquad y' = Y/Z, \qquad u = f_x\,x' + c_x, \qquad v = f_y\,y' + c_y$$
+$$x' = X/Z, \qquad y' = Y/Z, \qquad u = f_x x' + c_x, \qquad v = f_y y' + c_y$$
 
 abgebildet [1]. $f_x$ und $f_y$ sind die Brennweite in Pixeln (bei quadratischen Pixeln fast
 gleich), $(c_x, c_y)$ ist der Punkt, an dem die optische Achse den Sensor trifft, meist nahe der
@@ -43,9 +43,9 @@ Ein echtes Objektiv bildet gerade Linien am Bildrand gebogen ab. Das Modell von 
 im Leitstand genutzten Glieder gekürzt (`cv2.calibrateCamera` mit `CALIB_FIX_K3`, also
 $k_1, k_2, p_1, p_2$), mit $r^2 = x'^2 + y'^2$ [1]:
 
-$$x'' = x'\,(1 + k_1 r^2 + k_2 r^4) + 2 p_1 x' y' + p_2\,(r^2 + 2x'^2)$$
+$$x'' = x' (1 + k_1 r^2 + k_2 r^4) + 2 p_1 x' y' + p_2 (r^2 + 2x'^2)$$
 
-$$y'' = y'\,(1 + k_1 r^2 + k_2 r^4) + p_1\,(r^2 + 2y'^2) + 2 p_2 x' y'$$
+$$y'' = y' (1 + k_1 r^2 + k_2 r^4) + p_1 (r^2 + 2y'^2) + 2 p_2 x' y'$$
 
 und dann $u = f_x x'' + c_x$, $v = f_y y'' + c_y$.
 
@@ -59,7 +59,7 @@ und dann $u = f_x x'' + c_x$, $v = f_y y'' + c_y$.
 
 Eine Größenordnung als Beispiel (*eigene Rechnung, Koeffizient angenommen*): In der Bildecke des
 Pixel-10-Videos ist $r = 0{,}74$. Mit $k_1 = -0{,}05$ rückt die Ecke um
-$\lvert k_1\rvert\, r^2 = 2{,}7\ \%$ ihres Abstands zur Mitte nach innen, das sind 30 Pixel. Die Werte der eigenen Handys
+$\lvert k_1\rvert r^2$ = 2,7 % ihres Abstands zur Mitte nach innen, das sind 30 Pixel. Die Werte der eigenen Handys
 stehen in `<Ablage>/orte/<Ort>/optik.json`.
 
 OpenCV gibt eine Probe mit: Die radiale Verzeichnung echter Objektive ist immer monoton; liefert

@@ -123,11 +123,11 @@ Weitwinkel als offene Frage).
 Eine kreisförmige Öffnung bildet einen Punkt als Beugungsscheibchen ab. Sein Durchmesser bis zum
 ersten dunklen Ring ist [16]
 
-$$d = 2{,}44\,\lambda\,N$$
+$$d = 2{,}44 \lambda N$$
 
 Er hängt nur von der Blendenzahl ab, nicht von der Sensorgröße. Zwei Punkte gelten als gerade
 getrennt, wenn das Maximum des einen im ersten Minimum des anderen liegt (Rayleigh-Kriterium),
-also im Abstand $1{,}22\,\lambda N$ [17]. Bei 550 nm (*eigene Rechnung*):
+also im Abstand $1{,}22 \lambda N$ [17]. Bei 550 nm (*eigene Rechnung*):
 
 | | Blendenzahl | Beugungsscheibchen | Pixel des Sensors | Pixel zusammengefasst | Pixel des Videos 1080p |
 |---|---|---|---|---|---|
