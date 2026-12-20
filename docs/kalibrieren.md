@@ -66,7 +66,11 @@ mitsehen“, letzter Absatz). Darum verlangt das Hauptfenster nach dem Kalibrier
 
 Die Zeit zwischen dem Ende eines Schritts und seinem Ergebnis (Video holen, Blätter in jedem
 Bild suchen) ist an Handys *ungemessen*; der Fortschritt steht in der Zeile über dem Protokoll
-des Hauptfensters. Scheitert ein Schritt, steht der Grund im Kalibrierfenster und im Protokoll.
+des Hauptfensters. Am Laptop braucht die Suche für Lage und Boden je Kamera etwa so lange,
+wie das Video dauert, solange kein Blatt im Bild ist, und knapp halb so lange, solange eines
+zu sehen ist (20.12.2026, an einer Aufnahme mit ruhig liegendem Boden-Blatt gemessen;
+`docs/plan.md`, „Blätter schneller suchen“). Scheitert ein Schritt, steht der Grund im
+Kalibrierfenster und im Protokoll.
 Mit dem Haken „Videos der Schritte behalten“ bleibt die kurze Aufnahme zum Nachsehen in der
 Ablage liegen (`…_kal_optik`, `…_kal_lage`, `…_kal_boden`); sonst wird sie in jedem Fall
 gelöscht.

@@ -140,6 +140,22 @@ Kamera). Formate laut `ffmpeg -f v4l2 -list_formats all`: MJPEG und YUYV, höchs
   ohne Blatt im Bild Fehler, die Lage bleibt. Stand überholt bei anderer Auflösung, neu gemessenem
   Fokus, neu gerechneter Optik. Orte löschen: nicht während der Aufnahme, Aufnahmen bleiben;
   Aufnahme ohne Kalibrierung geht wie zuvor.
+- Blätter schneller suchen (20.12.2026, `kalibrieren.CodeSuche`): Für Lage und Boden wird zuerst um
+  die letzte Fundstelle gesucht, im ganzen Bild nur, wenn dort nichts ist, und jedes 15. Bild,
+  solange nur eines der beiden Blätter gefunden ist. Mit gezeichneten Bildern (540 × 960,
+  `tests/test_kalibrieren.py`): getragenes Blatt mit Sprung und vier verdeckten Bildern in jedem
+  Bild wie bei der Suche im ganzen Bild, Ecken auf unter 0,1 px; ein zweites Blatt, das dazukommt,
+  fehlt höchstens 14 Bilder. An echten Videos (Laptop, 8 Kerne, OpenCV 5.1.0; Aufnahme
+  `2026-12-18_175904_Optik`, Pixel 10 und Xiaomi, 1080 × 1920, in der das Boden-Blatt ruhig im
+  Bild lag; Skript nicht im Repo): vorher rund 10 ms je Bild fürs Dekodieren und 17–21 ms fürs
+  Suchen; zwei Videos von 73 s zugleich 75 s. Mit der neuen Suche Pixel (Blatt in 620 von 634
+  Bildern) 9,0 statt 23,3 s, Xiaomi (310 von 638) 12,4 statt 17,3 s, dieselben Bilder, Ecken
+  gleich. Gewonnen wird nur, solange ein Blatt im Bild ist. *Offen:* ein getragenes Blatt in
+  3–5 m an echten Aufnahmen (Prüfliste 15, mit „Videos der Schritte behalten“). Nicht gebaut:
+  Graubild direkt aus dem Dekoder (6,6 statt 11 ms je Bild, aber OpenCV warnt dabei); niedrigere
+  Bildrate (das Umrechnen der zweiten Kamera auf die Zeit der ersten wird ungenauer; *eigene
+  Rechnung*, nicht gemessen) oder Bitrate (spart fast nur Übertragung: Dekodieren 2,5 statt
+  3,7 ms je Bild bei 5 statt 20 Mbit/s, am mit x264 neu kodierten Xiaomi-Video).
 - Gedrehte Videos (Hochformat vom Handy): erzeugtes Video mit `-display_rotation 90` wird
   hochkant zugeschnitten (`tests/test_zuschnitt.py`).
 - Fenster (18.12.2026, `tests/test_oberflaeche.py`, Attrappe und Testbild, ohne Bildschirm):

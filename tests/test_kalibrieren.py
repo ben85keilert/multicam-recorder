@@ -518,3 +518,68 @@ def test_boden_braucht_eine_lage(tmp_path):
     with pytest.raises(kalibrieren.KalibrierFehler, match="keine Optik gerechnet"):
         kalibrieren.schritt_rechnen("optik", ablage / "ohne", behalten=True, melden=lambda _t: None)
     assert (ablage / "ohne" / "aufnahme.json").is_file()            # behalten: die Aufnahme bleibt
+
+
+# ---------------------------------------------------------------- Suche um die letzte Fundstelle
+
+def _blaetter_bild(kamera, t=None, stelle=None):
+    """Graubild mit dem getragenen Blatt zur Zeit t (s) und dem Bodenblatt an einer Stelle; None: ohne."""
+    blaetter = []
+    if stelle is not None:
+        vorlage = tafel.code_blatt(tafel.CODE_BODEN)
+        blaetter.append((vorlage.bild(4.0), _blattecken(boden_ecken(*BODENSTELLEN[stelle]), vorlage)))
+    if t is not None:
+        vorlage = tafel.code_blatt(tafel.CODE_LAGE)
+        mitte = [0.3 + 0.6 * np.sin(1.7 * t), 0.3 + 0.5 * np.sin(1.1 * t + 1), 0.9 + 0.5 * np.sin(0.9 * t)]
+        getragen = blatt_im_raum(mitte, [0.2 - mitte[0], -2.0 - mitte[1], 1.0],
+                                 kippen=(0.2 * np.sin(2 * t), 0.2 * np.cos(t), 0))
+        blaetter.append((vorlage.bild(4.0), _blattecken(getragen, vorlage)))
+    return cv2.cvtColor(_bild(kamera, blaetter), cv2.COLOR_BGR2GRAY)
+
+
+def _beide_suchen(bilder):
+    """Je Bild, was die Suche im ganzen Bild findet und was die Suche um die letzte Fundstelle findet."""
+    suche = kalibrieren.CodeSuche()
+    return [kalibrieren.codes_finden(b) for b in bilder], [suche.finden(b) for b in bilder], suche
+
+
+def _kleine_kamera():
+    return Kamera([-1.2, -1.9, 1.7], [0.3, 0.3, 0.5], f=700.0, groesse=(540, 960), D=(0.03, -0.05, 0.0, 0.0))
+
+
+def test_suche_um_die_fundstelle_findet_dasselbe():
+    """Ein getragenes Blatt: erst nicht im Bild, dann getragen, dann ein Sprung an eine andere Stelle
+    (weiter, als das Fenster reicht), dann vier Bilder verdeckt. In jedem Bild dasselbe wie die
+    Suche im ganzen Bild, aber nur selten im ganzen Bild gesucht."""
+    kamera = _kleine_kamera()
+    zeiten = ([None] * 3 + [i / 30 for i in range(45)] + [4.25 + i / 30 for i in range(20)]
+              + [None] * 4 + [4.25 + (24 + i) / 30 for i in range(10)])
+    ganz, fenster, suche = _beide_suchen([_blaetter_bild(kamera, t) for t in zeiten])
+    assert sum(bool(g) for g in ganz) == 75                       # die Vorlage taugt: in jedem Bild mit Blatt erkannt
+    for nr, (g, f) in enumerate(zip(ganz, fenster)):
+        assert set(f) == set(g), nr
+        for nummer in g:
+            assert np.abs(f[nummer] - g[nummer]).max() < 0.1, (nr, nummer)
+    # ganz gesucht: 3 leere Bilder, der erste Fund, der Sprung, 4 verdeckte Bilder, die Rückkehr;
+    # dazu jedes VOLL_JEDES-te Bild, weil das zweite Blatt auftauchen könnte
+    assert suche.bilder == len(zeiten) and suche.voll <= 10 + len(zeiten) // kalibrieren.VOLL_JEDES, suche.voll
+
+
+def test_suche_findet_das_zweite_blatt_nach_kurzer_zeit():
+    """Das Bodenblatt liegt, dann kommt das getragene Blatt dazu: Es fehlt höchstens VOLL_JEDES − 1
+    Bilder. Das Bodenblatt ist in jedem Bild da wie bei der Suche im ganzen Bild, auch wenn es
+    drei Bilder verdeckt war und wenn es an eine andere Stelle gelegt wird."""
+    kamera = _kleine_kamera()
+    folge = ([(None, 0)] * 20 + [(i / 30, 0) for i in range(30)] + [(1 + i / 30, None) for i in range(3)]
+             + [(1.1 + i / 30, 0) for i in range(10)] + [(1.5 + i / 30, 1) for i in range(20)])
+    ganz, fenster, suche = _beide_suchen([_blaetter_bild(kamera, t, stelle) for t, stelle in folge])
+    lage, boden = tafel.CODE_LAGE, tafel.CODE_BODEN
+    assert [boden in f for f in fenster] == [boden in g for g in ganz]
+    assert sum(boden in g for g in ganz) == len(folge) - 3
+    fehlt = [nr for nr, (g, f) in enumerate(zip(ganz, fenster)) if lage in g and lage not in f]
+    assert sum(lage in g for g in ganz) == len(folge) - 20
+    assert len(fehlt) < kalibrieren.VOLL_JEDES and all(20 <= nr < 20 + kalibrieren.VOLL_JEDES for nr in fehlt), fehlt
+    for g, f in zip(ganz, fenster):
+        for nummer in f:
+            assert np.abs(f[nummer] - g[nummer]).max() < 0.1
+    assert suche.voll < len(folge) / 3, suche.voll

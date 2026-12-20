@@ -28,6 +28,10 @@ Aufnahme dasselbe Handy ist. Der Leitstand ordnet beim Einsammeln zu; nach dem R
 werden die Aufnahmen nachgezogen, die schon da sind. Ob eine Kamera dazwischen verstellt wurde,
 kann die Rechnung nicht wissen.
 
+**Blätter suchen** (20.12.2026): Für Lage und Boden wird jedes Bild jeder Kamera durchsucht; das
+ist der größte Teil der Rechenzeit. `CodeSuche` fängt darum um die letzte Fundstelle an und nimmt
+das ganze Bild nur, wenn dort nichts ist.
+
 **Boden für sich** (20.12.2026): Das Bodenblatt darf auch in einer eigenen Aufnahme nach der Lage
 liegen (`boden_aus_aufnahme`). Die Lage der Kameras zueinander ist dann schon bekannt; aus ihr
 werden die Ecken des Blatts im Raum gerechnet, und die letzte Lage des Orts bekommt Nullpunkt und
@@ -98,14 +102,84 @@ def tafel_finden(grau: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return np.asarray(ecken, np.float64).reshape(-1, 2), np.asarray(nummern).flatten().astype(int)
 
 
-def codes_finden(grau: np.ndarray) -> dict[int, np.ndarray]:
-    """Die Blätter für Lage und Boden in einem Bild: Nummer → 4 × 2 Pixel."""
-    gefunden, nummern, _ = cv2.aruco.ArucoDetector(tafel.woerterbuch(), _parameter()).detectMarkers(grau)
+BLAETTER = (tafel.CODE_LAGE, tafel.CODE_BODEN)
+
+
+def _code_sucher() -> cv2.aruco.ArucoDetector:
+    return cv2.aruco.ArucoDetector(tafel.woerterbuch(), _parameter())
+
+
+def _codes(sucher: cv2.aruco.ArucoDetector, grau: np.ndarray, versatz=(0, 0)) -> dict[int, np.ndarray]:
+    gefunden, nummern, _ = sucher.detectMarkers(grau)
     if nummern is None:
         return {}
-    return {int(n): np.asarray(e, np.float64).reshape(4, 2)
-            for e, n in zip(gefunden, np.asarray(nummern).flatten())
-            if int(n) in (tafel.CODE_LAGE, tafel.CODE_BODEN)}
+    return {int(n): np.asarray(e, np.float64).reshape(4, 2) + versatz
+            for e, n in zip(gefunden, np.asarray(nummern).flatten()) if int(n) in BLAETTER}
+
+
+def codes_finden(grau: np.ndarray) -> dict[int, np.ndarray]:
+    """Die Blätter für Lage und Boden in einem Bild: Nummer → 4 × 2 Pixel."""
+    return _codes(_code_sucher(), grau)
+
+
+VOLL_JEDES = 15         # Bilder: so oft das ganze Bild, solange nicht beide Blätter gefunden sind
+FENSTER_HALTEN = 15     # Bilder: so lange bleibt das Fenster eines Blatts stehen, das nicht mehr gefunden wird
+FENSTER_RAND = 0.75     # Rand des Fensters um das Blatt, in Seitenlängen des Codes im Bild …
+FENSTER_RAND_PX = 48    # … mindestens aber so viele Pixel
+
+
+class CodeSuche:
+    """Sucht die Blätter Bild für Bild eines Videos, zuerst um die letzte Fundstelle.
+
+    Die Suche im ganzen Bild (`codes_finden`) braucht bei 1080 × 1920 rund 18 ms, die im Fenster um
+    die letzte Fundstelle rund 3 ms, mit denselben Ecken (Abstand höchstens 0,03 px; gemessen am
+    20.12.2026 am Laptop an `2026-12-18_175904_Optik`, Pixel 10 und Xiaomi, je 400 Bilder mit dem
+    ruhig liegenden Boden-Blatt; an einem getragenen Blatt nur mit gezeichneten Bildern geprüft,
+    `tests/test_kalibrieren.py`). Im ganzen Bild wird weiter gesucht,
+
+    - wenn kein Fenster etwas findet (auch: solange noch kein Blatt gesehen wurde),
+    - wenn ein Blatt aus dem vorigen Bild in seinem Fenster fehlt (zu schnell bewegt, verdeckt),
+    - jedes `VOLL_JEDES`-te Bild, solange nur eines der beiden Blätter gefunden ist.
+
+    Gegenüber der Suche in jedem ganzen Bild kann also nur ein zweites Blatt fehlen, das neu
+    auftaucht oder sein Fenster verlassen hat, während das erste gefunden wird: höchstens
+    `VOLL_JEDES` − 1 Bilder lang. Das Fenster eines Blatts, das nicht mehr gefunden wird, bleibt
+    `FENSTER_HALTEN` Bilder stehen; so ist ein liegendes Blatt, das nur in manchen Bildern erkannt
+    wird, in denselben Bildern da wie bei der Suche im ganzen Bild."""
+
+    def __init__(self) -> None:
+        self._sucher = _code_sucher()
+        self._stellen: dict[int, tuple[np.ndarray, int]] = {}     # Nummer → (Ecken, Bilder seit dem Fund)
+        self._seit_voll = 0
+        self.bilder = 0         # so viele Bilder durchsucht …
+        self.voll = 0           # … davon so viele ganz
+
+    def _fenster(self, grau: np.ndarray, ecken: np.ndarray) -> dict[int, np.ndarray]:
+        seite = float(np.linalg.norm(ecken - np.roll(ecken, -1, axis=0), axis=1).max())
+        rand = max(FENSTER_RAND_PX, FENSTER_RAND * seite)
+        x0, y0 = np.maximum(np.floor(ecken.min(axis=0) - rand), 0).astype(int)
+        x1, y1 = np.minimum(np.ceil(ecken.max(axis=0) + rand), [grau.shape[1], grau.shape[0]]).astype(int)
+        return _codes(self._sucher, np.ascontiguousarray(grau[y0:y1, x0:x1]), (int(x0), int(y0)))
+
+    def finden(self, grau: np.ndarray) -> dict[int, np.ndarray]:
+        """Die Blätter im nächsten Bild des Videos: Nummer → 4 × 2 Pixel."""
+        self.bilder += 1
+        self._seit_voll += 1
+        gefunden: dict[int, np.ndarray] = {}
+        for nummer, (ecken, _) in self._stellen.items():
+            if nummer not in gefunden:                            # sonst lag es schon im Fenster des anderen
+                gefunden.update(self._fenster(grau, ecken))
+        verloren = any(alter == 0 and nummer not in gefunden for nummer, (_, alter) in self._stellen.items())
+        if not gefunden or verloren or (len(gefunden) < len(BLAETTER) and self._seit_voll >= VOLL_JEDES):
+            gefunden.update(_codes(self._sucher, grau))
+            self._seit_voll = 0
+            self.voll += 1
+        stellen = {nummer: (ecken, 0) for nummer, ecken in gefunden.items()}
+        for nummer, (ecken, alter) in self._stellen.items():
+            if nummer not in stellen and alter < FENSTER_HALTEN:
+                stellen[nummer] = (ecken, alter + 1)
+        self._stellen = stellen
+        return gefunden
 
 
 def _bilder(video: Path, jedes: int = 1):
@@ -580,9 +654,9 @@ def optik_aus_aufnahme(ordner: Path, melden=print, stand=None) -> dict[str, Opti
 def spur_aus_video(name: str, video: Path, zeiten_csv: Path, optik: Optik, fortschritt=None) -> Spur:
     """`fortschritt(name, bild, gesamt)`: wie weit das Video durchsucht ist."""
     zeiten = protokoll.zeiten_lesen(Path(zeiten_csv).read_text(encoding="utf-8")).zeit_ns
-    codes = {}
+    codes, suche = {}, CodeSuche()
     for nummer, grau in _bilder(video):
-        gefunden = codes_finden(grau)
+        gefunden = suche.finden(grau)
         if gefunden:
             codes[nummer] = gefunden
         if fortschritt is not None:
