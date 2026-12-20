@@ -15,6 +15,7 @@ Lage zugeordnet.
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 from pathlib import Path
@@ -23,6 +24,8 @@ from . import fokus
 
 ORDNER = "orte"
 ZULETZT = "zuletzt"
+OPTIK_DATEI = "optik.json"      # gefüllt von kern/kalibrieren.py
+LAGEN_ORDNER = "lagen"
 _NAME = re.compile(r"[A-Za-z0-9ÄÖÜäöüß][A-Za-z0-9ÄÖÜäöüß _-]{0,39}")
 
 
@@ -79,3 +82,38 @@ def zuletzt_merken(ziel: Path, ort: str | None) -> None:
         return
     wurzel.mkdir(parents=True, exist_ok=True)
     (wurzel / ZULETZT).write_text(ort or "", encoding="utf-8")
+
+
+def inhalt(ziel: Path, name: str) -> dict:
+    """Was an diesem Ort gemerkt ist und beim Löschen verloren geht, und welche Aufnahmen in der
+    Ablage den Ort tragen (sie bleiben)."""
+    pfad = ordner(ziel, name_pruefen(name))
+
+    def eintraege(datei: Path) -> int:
+        try:
+            return len(json.loads(datei.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            return 0
+
+    aufnahmen = []
+    for bericht in sorted(Path(ziel).glob("*/aufnahme.json")):
+        try:
+            if json.loads(bericht.read_text(encoding="utf-8")).get("ort") == name:
+                aufnahmen.append(bericht.parent.name)
+        except (OSError, ValueError, AttributeError):
+            continue
+    lagen = pfad / LAGEN_ORDNER
+    return {"fokus": eintraege(pfad / fokus.DATEI), "optik": eintraege(pfad / OPTIK_DATEI),
+            "lagen": len(list(lagen.glob("*.json"))) if lagen.is_dir() else 0, "aufnahmen": aufnahmen}
+
+
+def loeschen(ziel: Path, name: str) -> None:
+    """Löscht den Ordner des Orts mit Fokus, Optik und Lagen. Aufnahmen, die den Ort tragen,
+    bleiben, auch die Kalibrierdatei, die ihnen schon zugeordnet ist."""
+    name = name_pruefen(name)
+    if name not in liste(ziel):
+        raise OrtFehler(f"Den Ort „{name}“ gibt es nicht")
+    war_zuletzt = zuletzt(ziel) == name
+    shutil.rmtree(ordner(ziel, name))
+    if war_zuletzt:
+        zuletzt_merken(ziel, None)

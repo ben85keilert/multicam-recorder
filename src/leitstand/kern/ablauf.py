@@ -121,8 +121,10 @@ class Sitzung:
         return _alle(self.kameras, lambda k: k.stoppen(aufnahme_id))
 
     def einsammeln(self, auf_geraet_loeschen: bool = True, zuschneiden: bool = True,
-                   melden=print, stand=_still) -> dict:
-        """Holt alle Dateien, prüft, schneidet zu und schreibt aufnahme.json. Gibt deren Inhalt zurück."""
+                   melden=print, stand=_still, zuordnen: bool = True) -> dict:
+        """Holt alle Dateien, prüft, schneidet zu und schreibt aufnahme.json. Gibt deren Inhalt zurück.
+        `zuordnen=False`: der Aufnahme keine Lage ihres Orts geben (Aufnahmen, aus denen die
+        Kalibrierung erst gerechnet wird)."""
         if self.aufnahme_id is None:
             raise AblaufFehler("keine Aufnahme")
         aufnahme_id = self.aufnahme_id
@@ -211,7 +213,7 @@ class Sitzung:
 
         (ordner / "aufnahme.json").write_text(
             json.dumps(bericht, ensure_ascii=False, indent=2), encoding="utf-8")
-        if self.ort:
+        if self.ort and zuordnen:
             stand("Kalibrierung des Orts zuordnen")
             try:    # die letzte Lage dieses Orts, falls schon eine gerechnet ist
                 kalibrieren.lage_zuordnen(ordner, melden)

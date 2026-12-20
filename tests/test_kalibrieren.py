@@ -6,7 +6,7 @@ zeigt erst eine Aufnahme (android/README.md, Prüfliste).
 
 import json
 import tomllib
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 import cv2
 import numpy as np
@@ -387,3 +387,134 @@ def test_zuordnen_nur_wenn_handys_und_aufloesung_passen(tmp_path):
     # anderer Fokus: zugeordnet, aber mit Warnung
     herkunft = kalibrieren.lage_zuordnen(ablage / "fokus", meldungen.append)
     assert len(herkunft["warnungen"]) == 2 and "Fokus 0.900" in herkunft["warnungen"][0]
+
+
+# ---------------------------------------------------------------- Schritte des Kalibrierfensters
+
+def optik_bilder(kamera, rng, anzahl=24):
+    """Die Optik-Tafel in `anzahl` Lagen vor einer Kamera mit 540 × 960 (wie in test_von_der_aufnahme_bis_zur_datei)."""
+    vorlage = tafel.optik_blatt().bild(4.0)
+    mm = np.array([[0, 0, 0], [210, 0, 0], [210, 297, 0], [0, 297, 0]]) / 1000 - [0.105, 0.148, 0]
+    bilder = []
+    for _ in range(anzahl):
+        strahl = np.linalg.inv(kamera.K) @ [rng.uniform(170, 370), rng.uniform(280, 680), 1]
+        ecken_kamera = mm @ cv2.Rodrigues(rng.uniform(-0.5, 0.5, 3))[0].T + strahl * rng.uniform(0.3, 0.45)
+        bilder.append(_bild(kamera, [(vorlage, (ecken_kamera - kamera.t) @ kamera.R)]))
+    return bilder
+
+
+def lage_bild(kamera, t):
+    """Nur das getragene Blatt, zur Zeit t (s) nach dem Start."""
+    vorlage = tafel.code_blatt(tafel.CODE_LAGE)
+    mitte = [0.3 + 0.6 * np.sin(1.7 * t), 0.3 + 0.5 * np.sin(1.1 * t + 1), 0.9 + 0.5 * np.sin(0.9 * t)]
+    getragen = blatt_im_raum(mitte, [0.2 - mitte[0], -2.0 - mitte[1], 1.0], kippen=(0.2 * np.sin(2 * t), 0.2 * np.cos(t), 0))
+    return _bild(kamera, [(vorlage.bild(4.0), _blattecken(getragen, vorlage))])
+
+
+def boden_bild(kamera, stelle):
+    """Das Bodenblatt an einer der drei Stellen; `stelle` None: kein Blatt im Bild."""
+    if stelle is None:
+        return _bild(kamera, [])
+    vorlage = tafel.code_blatt(tafel.CODE_BODEN)
+    return _bild(kamera, [(vorlage.bild(4.0), _blattecken(boden_ecken(*BODENSTELLEN[stelle]), vorlage))])
+
+
+def boden_folge(bilder_je_stelle=30, pause=5):
+    """Je Bild die Stelle des Bodenblatts: drei Stellen nacheinander, dazwischen kurz kein Blatt."""
+    return [s for stelle in range(3) for s in [stelle] * bilder_je_stelle + [None] * pause]
+
+
+def optik_beim_ort(platz, kameras, fokus=0.3):
+    """Legt die wahre Optik der Kameras so beim Ort ab, als wäre sie gerechnet."""
+    for name, kamera in kameras.items():
+        kalibrieren.optik_merken(platz, f"Handy {name}/0@{kamera.groesse[0]}x{kamera.groesse[1]}",
+                                 replace(kamera.optik(), fehler_px=0.3, bilder=30, abdeckung=0.9), fokus, "optik")
+
+
+def test_boden_in_eigener_aufnahme(tmp_path):
+    """Wie im Kalibrierfenster: erst die Lage ohne Bodenblatt, dann der Boden für sich. Beide
+    Aufnahmen sind danach gelöscht, das Ergebnis liegt beim Ort."""
+    kameras, ablage = _zwei_kleine(), tmp_path / "ablage"
+    platz = ablage / "orte" / "Raum"
+    anfaenge = {n: f"Handy {n}/0" for n in kameras}
+    gemerkt = {a: 0.3 for a in anfaenge.values()}
+    leer = kalibrieren.stand(platz, anfaenge, (960, 540), gemerkt)
+    assert [s.zustand for s in leer["optik"].values()] == ["offen", "offen"] and leer["lage"].zustand == "offen"
+    assert kalibrieren.stand_kurz(leer) == "Optik 0 von 2 · Lage offen · Boden offen"
+    optik_beim_ort(platz, kameras)
+
+    zeiten = {n: [int((i / 30 + v) * 1e9) for i in range(120)] for n, v in zip(kameras, (0.0, 0.012))}
+    bilder = {n: [lage_bild(k, z / 1e9) for z in zeiten[n]] for n, k in kameras.items()}
+    _aufnahme(ablage / "kal_lage", kameras, bilder, zeiten, ort="Raum", begonnen="2026-12-20T10:00:00")
+    _leere_aufnahme(ablage / "danach", kameras, ort="Raum", begonnen="2026-12-20T10:30:00")
+    meldungen, staende = [], []
+    kalibrieren.schritt_rechnen("lage", ablage / "kal_lage", melden=meldungen.append,
+                                stand=lambda text, anteil=None: staende.append(text))
+    assert not (ablage / "kal_lage").exists()                        # das Video ist weg, die Lage liegt beim Ort
+    assert any(s.startswith("Blätter in den Videos suchen: cam01 Bild ") for s in staende)
+    lage = kalibrieren.lagen_laden(platz)[-1]
+    assert lage["aufnahme"] == "kal_lage" and lage["bericht"]["boden"]["art"] == "ohne"
+    wahr = np.linalg.norm(kameras["cam01"].ort - kameras["cam02"].ort)
+    assert abs(lage["bericht"]["abstand_m"]["cam01–cam02"] / wahr - 1) < 0.03 and lage["bericht"]["fehler_px"] < 1.0
+    s = kalibrieren.stand(platz, anfaenge, (960, 540), gemerkt)
+    assert [o.zustand for o in s["optik"].values()] == ["gut", "gut"]
+    assert s["lage"].zustand == "gut" and s["lage"].text.startswith("Fehler im Bild 0.")
+    assert s["boden"].zustand == "offen" and kalibrieren.stand_kurz(s) == "Optik ✓ · Lage ✓ · Boden offen"
+
+    # Boden ohne Blatt im Bild: Fehler, die Lage bleibt, wie sie ist; die Aufnahme ist trotzdem weg
+    folge = [None] * 20
+    _aufnahme(ablage / "kal_leer", kameras, {n: [boden_bild(k, s_) for s_ in folge] for n, k in kameras.items()},
+              {n: [int(i / 30 * 1e9) for i in range(len(folge))] for n in kameras},
+              ort="Raum", begonnen="2026-12-20T10:03:00")
+    with pytest.raises(kalibrieren.KalibrierFehler, match="in keinem Bild von zwei Kameras"):
+        kalibrieren.schritt_rechnen("boden", ablage / "kal_leer", melden=meldungen.append)
+    assert not (ablage / "kal_leer").exists() and kalibrieren.lagen_laden(platz)[-1] == lage
+
+    folge = boden_folge()
+    zeiten = {n: [int((i / 30 + v) * 1e9) for i in range(len(folge))] for n, v in zip(kameras, (0.0, 0.012))}
+    _aufnahme(ablage / "kal_boden", kameras, {n: [boden_bild(k, s_) for s_ in folge] for n, k in kameras.items()},
+              zeiten, ort="Raum", begonnen="2026-12-20T10:05:00")
+    kalibrieren.schritt_rechnen("boden", ablage / "kal_boden", melden=meldungen.append)
+    assert not (ablage / "kal_boden").exists()
+    lage = kalibrieren.lagen_laden(platz)[-1]
+    boden = lage["bericht"]["boden"]
+    assert boden["art"] == "ebene" and boden["stellen"] == 3 and boden["aufnahme"] == "kal_boden"
+    assert abs(boden["seite_mm"] / tafel.CODE_MM - 1) < 0.03
+    for name, kamera in kameras.items():                             # die Welt steht jetzt auf dem Boden
+        e = lage["kameras"][f"Handy {name}/0@540x960"]
+        assert np.linalg.norm(-np.array(e["R"]).T @ np.array(e["t"]) - kamera.ort) < 0.08, (name, e)
+    assert not [w for w in lage["bericht"]["warnungen"] if "Bodenblatt" in w]
+    s = kalibrieren.stand(platz, anfaenge, (960, 540), gemerkt)
+    assert s["boden"].zustand == "gut" and s["boden"].text.startswith("Ebene durch 3 Stellen")
+    assert kalibrieren.stand_kurz(s) == "Optik ✓ · Lage ✓ · Boden ✓"
+    # die Aufnahme, die schon da war, hat die Lage mit Boden bekommen
+    danach = tomllib.loads((ablage / "danach" / "calibration" / "Calib_multicam.toml").read_text(encoding="utf-8"))
+    assert np.allclose(danach["cam01"]["translation"], lage["kameras"]["Handy cam01/0@540x960"]["t"])
+
+    # überholt: andere Auflösung, Fokus neu gemessen, Optik nach der Lage neu gerechnet, andere Kamera dabei
+    assert kalibrieren.stand(platz, anfaenge, (1920, 1080), gemerkt)["optik"]["cam01"].zustand == "offen"
+    neu = kalibrieren.stand(platz, anfaenge, (960, 540), {**gemerkt, "Handy cam01/0": 0.9})
+    assert neu["optik"]["cam01"].zustand == "warnung" and "Fokus seither neu gemessen" in neu["optik"]["cam01"].text
+    assert neu["lage"].zustand == "warnung" and "Fokus von cam01" in neu["lage"].text
+    optiken = kalibrieren.optik_laden(platz)
+    optiken["Handy cam02/0@540x960"]["gerechnet"] = "2099-01-01T00:00:00"
+    (platz / kalibrieren.OPTIK_DATEI).write_text(json.dumps(optiken), encoding="utf-8")
+    spaeter = kalibrieren.stand(platz, anfaenge, (960, 540), gemerkt)
+    assert spaeter["lage"].zustand == "warnung" and "Optik von cam02 seither neu gerechnet" in spaeter["lage"].text
+    assert kalibrieren.stand_kurz(spaeter) == "Optik ✓ · Lage ! (wiederholen) · Boden ✓"
+    fremd = kalibrieren.stand(platz, {**anfaenge, "cam03": "Drittes Handy/0"}, (960, 540), gemerkt)
+    assert fremd["lage"].zustand == "offen" and "ohne cam03" in fremd["lage"].text and fremd["boden"].zustand == "offen"
+    allein = kalibrieren.stand(platz, {"cam01": "Handy cam01/0"}, (960, 540), gemerkt)
+    assert allein["optik"]["cam01"].zustand == "gut" and "zwei Kameras" in allein["lage"].text
+
+
+def test_boden_braucht_eine_lage(tmp_path):
+    kameras, ablage = _zwei_kleine(), tmp_path / "ablage"
+    _leere_aufnahme(ablage / "boden", kameras, ort="Raum", begonnen="2026-12-20T10:00:00")
+    _leere_aufnahme(ablage / "ohne", kameras, begonnen="2026-12-20T10:00:00")
+    with pytest.raises(kalibrieren.KalibrierFehler, match="noch keine Lage gerechnet"):
+        kalibrieren.boden_aus_aufnahme(ablage / "boden")
+    assert kalibrieren.main(["boden", str(ablage / "ohne")]) == 1
+    with pytest.raises(kalibrieren.KalibrierFehler, match="keine Optik gerechnet"):
+        kalibrieren.schritt_rechnen("optik", ablage / "ohne", behalten=True, melden=lambda _t: None)
+    assert (ablage / "ohne" / "aufnahme.json").is_file()            # behalten: die Aufnahme bleibt

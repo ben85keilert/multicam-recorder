@@ -28,8 +28,18 @@ Aufnahme dasselbe Handy ist. Der Leitstand ordnet beim Einsammeln zu; nach dem R
 werden die Aufnahmen nachgezogen, die schon da sind. Ob eine Kamera dazwischen verstellt wurde,
 kann die Rechnung nicht wissen.
 
+**Boden für sich** (20.12.2026): Das Bodenblatt darf auch in einer eigenen Aufnahme nach der Lage
+liegen (`boden_aus_aufnahme`). Die Lage der Kameras zueinander ist dann schon bekannt; aus ihr
+werden die Ecken des Blatts im Raum gerechnet, und die letzte Lage des Orts bekommt Nullpunkt und
+Senkrechte nachgetragen. Die Kameras dürfen dazwischen nicht bewegt werden.
+
+**Schritte des Kalibrierfensters** (`oberflaeche/kalibrierfenster.py`): `schritt_rechnen` rechnet
+Optik, Lage oder Boden aus einer kurzen Aufnahme und löscht sie danach; `stand` sagt, wie weit
+ein Ort für die gewählten Kameras kalibriert ist.
+
     uv run python -m leitstand.kern.kalibrieren optik <Aufnahmeordner>
     uv run python -m leitstand.kern.kalibrieren lage <Aufnahmeordner>
+    uv run python -m leitstand.kern.kalibrieren boden <Aufnahmeordner>
     uv run python -m leitstand.kern.kalibrieren zuordnen <Aufnahmeordner>
 """
 
@@ -38,7 +48,9 @@ from __future__ import annotations
 import datetime as dt
 import itertools
 import json
+import shutil
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -48,8 +60,8 @@ import numpy as np
 
 from . import orte, protokoll, tafel
 
-OPTIK_DATEI = "optik.json"
-LAGEN_ORDNER = "lagen"
+OPTIK_DATEI = orte.OPTIK_DATEI
+LAGEN_ORDNER = orte.LAGEN_ORDNER
 HERKUNFT = "herkunft.json"     # in <Aufnahme>/calibration: von welcher Lage die Datei stammt
 CODE_M = tafel.CODE_MM / 1000
 
@@ -187,14 +199,18 @@ def optik_rechnen(sichten: list[tuple[np.ndarray, np.ndarray]], groesse: tuple[i
                  [round(min(weite), 2), round(max(weite), 2)])
 
 
-def optik_aus_video(video: Path, bilder_je_s: float = 5.0) -> Optik:
+def optik_aus_video(video: Path, bilder_je_s: float = 5.0, fortschritt=None) -> Optik:
+    """`fortschritt(bild, gesamt)`: wie weit das Video durchsucht ist."""
     cap = cv2.VideoCapture(str(video))
     rate = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    gesamt = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
     cap.release()
     sichten, groesse = [], None
-    for _, grau in _bilder(video, max(1, int(round(rate / bilder_je_s)))):
+    for nummer, grau in _bilder(video, max(1, int(round(rate / bilder_je_s)))):
         groesse = (grau.shape[1], grau.shape[0])
         sichten.append(tafel_finden(grau))
+        if fortschritt is not None:
+            fortschritt(nummer + 1, gesamt)
     if groesse is None:
         raise KalibrierFehler(f"{video}: kein Bild")
     return optik_rechnen(sichten, groesse)
@@ -529,14 +545,21 @@ def _schluessel(kamera: dict, groesse: tuple[int, int]) -> str:
     return optik_schluessel(kamera["geraet"]["name"], wahl, *groesse)
 
 
-def optik_aus_aufnahme(ordner: Path, melden=print) -> dict[str, Optik]:
-    """Rechnet für jede Kamera der Aufnahme, die die Tafel gesehen hat, die Optik und merkt sie in der Ablage."""
+def optik_aus_aufnahme(ordner: Path, melden=print, stand=None) -> dict[str, Optik]:
+    """Rechnet für jede Kamera der Aufnahme, die die Tafel gesehen hat, die Optik und merkt sie in der Ablage.
+    `stand(text, anteil)`: was gerade geschieht (wie in kern/ablauf.py)."""
     bericht, ablage = _aufnahme(ordner)
     ergebnis = {}
     for kamera in bericht["kameras"]:
         video = Path(ordner) / "roh" / f"{kamera['name']}.mp4"
+
+        def fortschritt(bild: int, gesamt: int, name=kamera["name"]) -> None:
+            if stand is not None:
+                stand(f"{name}: Tafel im Video suchen, Bild {bild} von {gesamt}",
+                      min(1.0, bild / gesamt) if gesamt else None)
+
         try:
-            optik = optik_aus_video(video)
+            optik = optik_aus_video(video, fortschritt=fortschritt)
         except KalibrierFehler as f:
             melden(f"{kamera['name']} ({kamera['geraet']['name']}): {f}")
             continue
@@ -554,13 +577,47 @@ def optik_aus_aufnahme(ordner: Path, melden=print) -> dict[str, Optik]:
     return ergebnis
 
 
-def spur_aus_video(name: str, video: Path, zeiten_csv: Path, optik: Optik) -> Spur:
+def spur_aus_video(name: str, video: Path, zeiten_csv: Path, optik: Optik, fortschritt=None) -> Spur:
+    """`fortschritt(name, bild, gesamt)`: wie weit das Video durchsucht ist."""
     zeiten = protokoll.zeiten_lesen(Path(zeiten_csv).read_text(encoding="utf-8")).zeit_ns
-    codes = {nummer: gefunden for nummer, grau in _bilder(video) if (gefunden := codes_finden(grau))}
+    codes = {}
+    for nummer, grau in _bilder(video):
+        gefunden = codes_finden(grau)
+        if gefunden:
+            codes[nummer] = gefunden
+        if fortschritt is not None:
+            fortschritt(name, nummer + 1, len(zeiten))
     return Spur(name, np.array(zeiten, np.int64), codes, optik)
 
 
-def lage_aus_aufnahme(ordner: Path, melden=print) -> Lage:
+def _spuren(auftraege: list[tuple], stand=None) -> list[Spur]:
+    """Sucht die Blätter in allen Videos zugleich. `auftraege`: je Kamera die Angaben für
+    `spur_aus_video`; `stand(text, anteil)` nennt, wie weit die Suche ist."""
+    weit: dict[str, tuple[int, int]] = {}
+    sperre = threading.Lock()
+
+    def fortschritt(name: str, bild: int, gesamt: int) -> None:
+        if stand is None or (bild % 10 and bild != gesamt):
+            return
+        with sperre:
+            weit[name] = (bild, gesamt)
+            summe = sum(g for _, g in weit.values())
+            anteil = min(1.0, sum(b for b, _ in weit.values()) / summe) if summe else None
+            text = ", ".join(f"{n} Bild {b} von {g}" for n, (b, g) in sorted(weit.items()))
+        stand("Blätter in den Videos suchen: " + text, anteil)
+
+    with ThreadPoolExecutor(max_workers=len(auftraege)) as becken:
+        return list(becken.map(lambda a: spur_aus_video(*a, fortschritt=fortschritt), auftraege))
+
+
+def _kurzbericht(b: dict) -> dict:
+    """Was `stand` von einer Lage zeigt; liegt mit der Lage beim Ort."""
+    benutzt = [p["fehler_px"]["median"] for p in b["paare"] if p.get("benutzt")]
+    return {"fehler_px": max(benutzt) if benutzt else None, "abstand_m": b["abstand_m"],
+            "boden": b["boden"], "warnungen": b["warnungen"]}
+
+
+def lage_aus_aufnahme(ordner: Path, melden=print, stand=None) -> Lage:
     """Rechnet die Lage und schreibt `calibration/Calib_multicam.toml` und `kalibrierung.json` in die Aufnahme."""
     ordner = Path(ordner)
     bericht, ablage = _aufnahme(ordner)
@@ -579,10 +636,11 @@ def lage_aus_aufnahme(ordner: Path, melden=print) -> Lage:
             hinweise.append(f"{kamera['name']}: Fokus {fokus:.3f}, die Optik wurde bei {damals:.3f} gemessen")
         auftraege.append((kamera["name"], video, ordner / "roh" / f"{kamera['name']}_zeiten.csv",
                           _optik_aus_eintrag(gemerkt[schluessel])))
-    with ThreadPoolExecutor(max_workers=len(auftraege)) as becken:
-        spuren = list(becken.map(lambda a: spur_aus_video(*a), auftraege))
+    spuren = _spuren(auftraege, stand)
     for s in spuren:
         melden(f"{s.name}: Blatt in {len(s.codes)} von {len(s.zeiten_ns)} Bildern erkannt")
+    if stand is not None:
+        stand("Lage der Kameras rechnen", None)
     lage = lage_rechnen(spuren)
     lage.bericht["warnungen"] += hinweise
     lage.bericht["aufnahme"] = bericht["aufnahme_id"]
@@ -600,6 +658,7 @@ def lage_aus_aufnahme(ordner: Path, melden=print) -> Lage:
             fokus = {k["name"]: k.get("einstellung", {}).get("fokus_dioptrien") for k in bericht["kameras"]}
             eintrag = {"aufnahme": bericht["aufnahme_id"], "begonnen": _wann(bericht),
                        "gerechnet": dt.datetime.now().isoformat(timespec="seconds"),
+                       "bericht": _kurzbericht(lage.bericht),
                        "kameras": {schluessel_je_kamera[n]: {
                            "name": n, "optik": asdict(optiken[n]), "fokus_dioptrien": fokus[n],
                            "R": np.asarray(R).tolist(), "t": np.asarray(t).tolist()}
@@ -610,6 +669,250 @@ def lage_aus_aufnahme(ordner: Path, melden=print) -> Lage:
                 json.dumps(eintrag, ensure_ascii=False, indent=2), encoding="utf-8")
             lage_verteilen(ordner.parent, bericht["ort"], melden)
     return lage
+
+
+# ---------------------------------------------------------------- Boden aus einer eigenen Aufnahme
+
+def boden_rechnen(spuren: list[Spur], kameras: dict[str, tuple[np.ndarray, np.ndarray]]):
+    """Boden, wenn die Lage der Kameras schon bekannt ist (`kameras`: Name → (R, t) mit
+    Kamera = R · Welt + t). Gibt (Rw, Nullpunkt, Bericht, Warnungen) zurück; die neue Welt ist
+    Rw · (alte Welt − Nullpunkt)."""
+    X, bilder, verworfen = [], [], 0
+    for a, b in itertools.combinations(sorted(spuren, key=lambda s: s.name), 2):
+        pa, pb, nummern, bild = _gleichzeitig(a, b)
+        wahl = nummern == tafel.CODE_BODEN
+        if not wahl.any():
+            continue
+        (Ra, ta), (Rb, tb) = kameras[a.name], kameras[b.name]
+        R = Rb @ Ra.T                                   # x_b = R · x_a + t
+        t = tb - R @ ta
+        x1, x2 = pa[wahl].reshape(-1, 2), pb[wahl].reshape(-1, 2)
+        f = (a.optik.f + b.optik.f) / 2
+        P = _dreieck(R, t, x1, x2).reshape(-1, 4, 3)
+        gut = ((np.abs(_sampson(R, t, x1, x2)) * f < 3.0).reshape(-1, 4).all(axis=1)
+               & (P[:, :, 2] > 0).all(axis=1) & ((P @ R.T + t)[:, :, 2] > 0).all(axis=1))
+        verworfen += int((~gut).sum())
+        X.append((P[gut] - ta) @ Ra)                    # in die Welt der Lage: Raᵀ · (x_a − ta)
+        bilder.append(bild[wahl][gut])
+    bewegt = (f" {verworfen} Bilder passen nicht zur Lage: Wurde eine Kamera seit der Lage bewegt? "
+              "Dann die Lage wiederholen." if verworfen else "")
+    if not sum(len(x) for x in X):
+        raise KalibrierFehler("Bodenblatt in keinem Bild von zwei Kameras zugleich gesehen." + (
+            bewegt or " Näher an die Kameras legen und zur Seite treten."))
+    X, bilder = np.concatenate(X), np.concatenate(bilder)
+    warnungen: list[str] = []
+    Rw, null, boden = _boden(X, bilder, np.array([-R.T @ t for R, t in kameras.values()]), warnungen)
+    if boden["art"] == "ohne":
+        raise KalibrierFehler("Bodenblatt nirgends ruhig von zwei Kameras gesehen: an jeder Stelle "
+                              "3 s liegen lassen und zur Seite treten." + bewegt)
+    boden["seite_mm"] = round(float(np.median(np.linalg.norm(X - np.roll(X, -1, axis=1), axis=2))) * 1000, 1)
+    if abs(boden["seite_mm"] / tafel.CODE_MM - 1) > 0.05:
+        warnungen.append(f"Das Bodenblatt misst {boden['seite_mm']} mm statt {tafel.CODE_MM:g}: Die Lage "
+                         "passt nicht mehr (Kamera bewegt?), Lage wiederholen")
+    elif verworfen > len(X):
+        warnungen.append(bewegt.strip())
+    return Rw, null, boden, warnungen
+
+
+def boden_aus_aufnahme(ordner: Path, melden=print, stand=None) -> dict:
+    """Trägt der letzten Lage des Orts den Boden nach: Nullpunkt und Senkrechte aus einer Aufnahme,
+    in der das Bodenblatt an mehreren Stellen liegt. Schreibt die Lage beim Ort neu und ordnet sie
+    den Aufnahmen des Orts neu zu. Gibt den Bericht zum Boden zurück."""
+    ordner = Path(ordner)
+    bericht, platz = _aufnahme(ordner)
+    ort = bericht.get("ort")
+    if not ort:
+        raise KalibrierFehler("der Boden wird der Lage eines Orts nachgetragen; diese Aufnahme hat keinen Ort")
+    davor = [e for e in lagen_laden(platz) if e["begonnen"] <= _wann(bericht)]
+    if not davor:
+        raise KalibrierFehler(f"für den Ort „{ort}“ ist noch keine Lage gerechnet: erst die Lage aufnehmen")
+    lage = davor[-1]
+    auftraege, posen = [], {}
+    for kamera in bericht["kameras"]:
+        video = ordner / "roh" / f"{kamera['name']}.mp4"
+        e = lage["kameras"].get(_schluessel(kamera, _bildgroesse(video)))
+        if e is None:
+            melden(f"{kamera['name']} ({kamera['geraet']['name']}): war bei der Lage {lage['aufnahme']} "
+                   "nicht dabei (anderes Handy, andere Auflösung oder Ausrichtung), zählt nicht für den Boden")
+            continue
+        auftraege.append((kamera["name"], video, ordner / "roh" / f"{kamera['name']}_zeiten.csv",
+                          _optik_aus_eintrag(e["optik"])))
+        posen[kamera["name"]] = (np.array(e["R"], np.float64), np.array(e["t"], np.float64))
+    if len(auftraege) < 2:
+        raise KalibrierFehler(f"der Boden braucht zwei Kameras, die bei der Lage {lage['aufnahme']} dabei waren")
+    spuren = _spuren(auftraege, stand)
+    for s in spuren:
+        gesehen = sum(tafel.CODE_BODEN in je for je in s.codes.values())
+        melden(f"{s.name}: Bodenblatt in {gesehen} von {len(s.zeiten_ns)} Bildern erkannt")
+    Rw, null, boden, warnungen = boden_rechnen(spuren, posen)
+    for e in lage["kameras"].values():                  # alle Kameras der Lage, auch die hier nicht dabei waren
+        R, t = np.array(e["R"], np.float64), np.array(e["t"], np.float64)
+        e["R"], e["t"] = (R @ Rw.T).tolist(), (R @ null + t).tolist()
+    boden = {**boden, "aufnahme": bericht["aufnahme_id"],
+             "gerechnet": dt.datetime.now().isoformat(timespec="seconds")}
+    kurz = lage.setdefault("bericht", {})
+    kurz["boden"] = boden
+    kurz["warnungen"] = [w for w in kurz.get("warnungen", []) if "Bodenblatt" not in w] + warnungen
+    (platz / LAGEN_ORDNER / f"{lage['aufnahme']}.json").write_text(
+        json.dumps(lage, ensure_ascii=False, indent=2), encoding="utf-8")
+    eigene = ordner.parent / lage["aufnahme"] / "calibration"      # der Ordner der Lage-Aufnahme, wenn es ihn noch gibt
+    if (eigene / "kalibrierung.json").is_file():
+        (eigene / "Calib_multicam.toml").write_text(pose2sim_toml({
+            e["name"]: (_optik_aus_eintrag(e["optik"]), np.array(e["R"]), np.array(e["t"]))
+            for e in lage["kameras"].values()}), encoding="utf-8")
+        alt = json.loads((eigene / "kalibrierung.json").read_text(encoding="utf-8"))
+        alt["boden"] = boden
+        alt["kameras"] = {e["name"]: {
+            "ort_m": [round(float(v), 3) for v in -np.array(e["R"]).T @ np.array(e["t"])],
+            "blick": [round(float(v), 3) for v in np.array(e["R"]).T @ np.array([0, 0, 1.0])]}
+            for e in lage["kameras"].values()}
+        (eigene / "kalibrierung.json").write_text(json.dumps(alt, ensure_ascii=False, indent=2), encoding="utf-8")
+    melden(f"Boden: {boden['art']}, {boden['stellen']} Stellen, eben auf {boden['eben_mm']} mm, Seite des "
+           f"Blatts {boden['seite_mm']} mm (Soll {tafel.CODE_MM:g}); der Lage {lage['aufnahme']} nachgetragen")
+    for name, e in sorted((e["name"], e) for e in lage["kameras"].values()):
+        hoehe = float((-np.array(e["R"]).T @ np.array(e["t"]))[2])
+        melden(f"{name}: {hoehe:.2f} m über dem Boden")
+    for w in warnungen:
+        melden(f"Warnung: {w}")
+    lage_verteilen(ordner.parent, ort, melden)
+    return boden
+
+
+# ---------------------------------------------------------------- Stand eines Orts, Schritte des Kalibrierfensters
+
+@dataclass
+class Schritt:
+    zustand: str        # "gut", "warnung" (gerechnet, aber besser wiederholen) oder "offen"
+    text: str
+
+
+def datum_text(zeit: str | None) -> str:
+    try:
+        return dt.datetime.fromisoformat(zeit).strftime("%d.%m.%Y %H:%M")
+    except (TypeError, ValueError):
+        return "?"
+
+
+def _passt(schluessel: str, anfang: str, groesse: tuple[int, int] | None) -> bool:
+    """Gehört der Optik-Schlüssel `Gerät/Objektiv@BxH` zu diesem Gerät und Objektiv und, wenn
+    `groesse` genannt ist, zu dieser Auflösung (hoch oder quer)?"""
+    kopf, _, mass = schluessel.rpartition("@")
+    if kopf != anfang:
+        return False
+    if groesse is None:
+        return True
+    try:
+        return sorted(int(x) for x in mass.split("x")) == sorted(groesse)
+    except ValueError:
+        return False
+
+
+def stand(platz: Path, kameras: dict[str, str], groesse: tuple[int, int] | None = None,
+          fokus_werte: dict[str, float] | None = None) -> dict:
+    """Wie weit ein Ort für diese Kameras kalibriert ist: {"optik": {Name: Schritt}, "lage": Schritt,
+    "boden": Schritt}. `kameras`: Anzeigename → Gerät und Objektiv wie im Schlüssel der Optik
+    (`Kamera.fokus_schluessel`); `groesse`: Auflösung, für die gefragt ist; `fokus_werte`: der
+    Fokus, der jetzt für den Ort gemerkt ist (weicht er ab, ist die Optik überholt)."""
+    fokus_werte = fokus_werte or {}
+    optiken = optik_laden(platz)
+    optik, neueste = {}, {}
+    for name, anfang in kameras.items():
+        treffer = sorted((e for s, e in optiken.items() if _passt(s, anfang, groesse)),
+                         key=lambda e: e.get("gerechnet", ""))
+        if not treffer:
+            optik[name] = Schritt("offen", "offen")
+            continue
+        e = neueste[name] = treffer[-1]
+        maengel = []
+        if e["fehler_px"] > 1.0:
+            maengel.append("Fehler über 1 px")
+        if e["abdeckung"] < 0.7:
+            maengel.append("Bildfläche unter 70 %")
+        if _fokus_anders(fokus_werte.get(anfang), e.get("fokus_dioptrien")):
+            maengel.append("Fokus seither neu gemessen")
+        text = (f"{e['breite']} × {e['hoehe']}: Fehler {e['fehler_px']:.2f} px, Bildfläche "
+                f"{e['abdeckung']:.0%}, {datum_text(e.get('gerechnet'))}")
+        optik[name] = Schritt("warnung" if maengel else "gut",
+                              text + (f" — {', '.join(maengel)}: wiederholen" if maengel else ""))
+    lagen = lagen_laden(platz)
+    nach_lage = Schritt("offen", "offen (nach der Lage)")
+    if len(kameras) < 2:
+        return {"optik": optik, "lage": Schritt("offen", "braucht mindestens zwei Kameras"),
+                "boden": Schritt("offen", "braucht mindestens zwei Kameras")}
+    if not lagen:
+        return {"optik": optik, "lage": Schritt("offen", "offen"), "boden": nach_lage}
+    e = lagen[-1]
+    b = e.get("bericht") or {}
+    dabei = {name: next((k for s, k in e["kameras"].items() if _passt(s, anfang, groesse)), None)
+             for name, anfang in kameras.items()}
+    fehlen = [name for name, k in dabei.items() if k is None]
+    if fehlen:
+        return {"optik": optik, "boden": nach_lage,
+                "lage": Schritt("offen", f"offen: die letzte Lage ({datum_text(e.get('gerechnet'))}) ist ohne "
+                                         f"{', '.join(fehlen)} oder in anderer Auflösung gerechnet")}
+    maengel = []
+    for name, k in dabei.items():
+        if name in neueste and neueste[name].get("gerechnet", "") > e.get("gerechnet", ""):
+            maengel.append(f"Optik von {name} seither neu gerechnet")
+        if _fokus_anders(fokus_werte.get(kameras[name]), k.get("fokus_dioptrien")):
+            maengel.append(f"Fokus von {name} seither neu gemessen")
+    if (b.get("fehler_px") or 0) > 1.5:
+        maengel.append("Fehler im Bild über 1,5 px")
+    teile = [f"Fehler im Bild {b['fehler_px']:.2f} px"] if b.get("fehler_px") is not None else []
+    teile += [f"Abstand {paar} {wert:.2f} m" for paar, wert in (b.get("abstand_m") or {}).items()]
+    teile.append(datum_text(e.get("gerechnet")))
+    lage = Schritt("warnung" if maengel else "gut",
+                   ", ".join(teile) + (f" — {', '.join(maengel)}: wiederholen" if maengel else ""))
+    boden = b.get("boden") or {}
+    if boden.get("art") == "ebene":
+        boden = Schritt("gut", f"Ebene durch {boden['stellen']} Stellen"
+                        + (f", eben auf {boden['eben_mm']} mm" if "eben_mm" in boden else ""))
+    elif boden.get("art") == "ein_blatt":
+        boden = Schritt("warnung", f"nur {boden['stellen']} Stelle(n) oder in einer Linie: Die Senkrechte "
+                                   "ist ungenau — drei Stellen im Dreieck: wiederholen")
+    else:
+        boden = Schritt("offen", "offen")
+    return {"optik": optik, "lage": lage, "boden": boden}
+
+
+def stand_kurz(s: dict) -> str:
+    """Der Stand in einer Zeile, für das Hauptfenster."""
+    zeichen = {"gut": "✓", "warnung": "! (wiederholen)", "offen": "offen"}
+    zustaende = [o.zustand for o in s["optik"].values()]
+    if zustaende and all(z == "gut" for z in zustaende):
+        optik = "✓"
+    elif zustaende and "offen" not in zustaende:
+        optik = zeichen["warnung"]
+    else:
+        optik = f"{sum(z != 'offen' for z in zustaende)} von {len(zustaende)}"
+    return f"Optik {optik} · Lage {zeichen[s['lage'].zustand]} · Boden {zeichen[s['boden'].zustand]}"
+
+
+SCHRITTE = ("optik", "lage", "boden")
+
+
+def schritt_rechnen(art: str, ordner: Path, behalten: bool = False, melden=print, stand=None) -> None:
+    """Rechnet einen Schritt des Kalibrierfensters aus seiner kurzen Aufnahme. Das Ergebnis liegt
+    danach beim Ort (Optik, Lage); die Aufnahme selbst wird gelöscht, auch wenn die Rechnung
+    scheitert (`KalibrierFehler`), außer mit `behalten`."""
+    ordner = Path(ordner)
+    try:
+        if art == "optik":
+            if not optik_aus_aufnahme(ordner, melden, stand):
+                raise KalibrierFehler("keine Optik gerechnet")
+        elif art == "lage":
+            bericht, platz = _aufnahme(ordner)
+            _zeigen(lage_aus_aufnahme(ordner, melden, stand).bericht, melden)
+            if not (platz / LAGEN_ORDNER / f"{bericht['aufnahme_id']}.json").is_file():
+                raise KalibrierFehler("die Lage ließ sich dem Ort nicht merken (kein Ort gewählt, oder "
+                                      "zwei Kameras melden denselben Gerätenamen)")
+        elif art == "boden":
+            boden_aus_aufnahme(ordner, melden, stand)
+        else:
+            raise ValueError(f"unbekannter Schritt {art!r}")
+    finally:
+        if not behalten:
+            shutil.rmtree(ordner, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- Lage den Aufnahmen zuordnen
@@ -704,8 +1007,8 @@ def _zeigen(b: dict, melden=print) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if len(argv) != 2 or argv[0] not in ("optik", "lage", "zuordnen"):
-        print("Aufruf: python -m leitstand.kern.kalibrieren optik|lage|zuordnen <Aufnahmeordner>", file=sys.stderr)
+    if len(argv) != 2 or argv[0] not in ("optik", "lage", "boden", "zuordnen"):
+        print("Aufruf: python -m leitstand.kern.kalibrieren optik|lage|boden|zuordnen <Aufnahmeordner>", file=sys.stderr)
         return 2
     try:
         if argv[0] == "optik":
@@ -714,6 +1017,8 @@ def main(argv: list[str] | None = None) -> int:
         elif argv[0] == "zuordnen":
             if not lage_zuordnen(Path(argv[1])):
                 return 1
+        elif argv[0] == "boden":
+            boden_aus_aufnahme(Path(argv[1]))
         else:
             _zeigen(lage_aus_aufnahme(Path(argv[1])).bericht)
     except KalibrierFehler as f:

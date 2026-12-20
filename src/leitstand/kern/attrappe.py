@@ -97,6 +97,7 @@ class Attrappe:
         self.letzter_befehl = time.monotonic()
         self.abbruch_nach: int | None = None    # Probe: nächste Datei nach so vielen Bytes abreißen
         self.vorschau_bild: np.ndarray | None = None   # Probe: dieses Bild statt des Namens zeigen
+        self.aufnahme_bild = None               # Probe: `fn(n)` liefert das n-te Bild des Videos (BGR)
         self.anfragen: list[str] = []           # Probe: „GET /v2/dateien/x.mp4 bytes=100-“
         self.versatz_ns = int(versatz_s * 1e9)
         self.drift_ppm = drift_ppm
@@ -290,9 +291,12 @@ class Attrappe:
             if warten > 0 and self._stopp.wait(warten):
                 break
             self.zustand = "aufnahme"
-            bild = np.full((h, b, 3), 60, np.uint8)
-            cv2.putText(bild, f"{self.name} {n}", (10, h // 2), cv2.FONT_HERSHEY_SIMPLEX, 0.8,
-                        (255, 255, 255), 2)
+            if self.aufnahme_bild is not None:
+                bild = self.aufnahme_bild(n)
+            else:
+                bild = np.full((h, b, 3), 60, np.uint8)
+                cv2.putText(bild, f"{self.name} {n}", (10, h // 2), cv2.FONT_HERSHEY_SIMPLEX, 0.8,
+                            (255, 255, 255), 2)
             video.write(bild)
             zeiten.append(soll + self.versatz_ns + int((soll - self._t0) * self.drift_ppm * 1e-6))
             n += 1

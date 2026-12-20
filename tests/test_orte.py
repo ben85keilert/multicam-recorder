@@ -41,6 +41,31 @@ def test_ort_nicht_doppelt(tmp_path):
         orte.anlegen(tmp_path, "raum")
 
 
+def test_ort_loeschen(tmp_path):
+    """Der Ordner des Orts ist weg, Aufnahmen und andere Orte bleiben."""
+    orte.anlegen(tmp_path, "Raum")
+    orte.anlegen(tmp_path, "Buero")
+    platz = orte.ordner(tmp_path, "Raum")
+    (platz / fokus.DATEI).write_text(json.dumps({"Handy/0": {"fokus_dioptrien": 0.27}}), encoding="utf-8")
+    (platz / orte.OPTIK_DATEI).write_text(json.dumps({"Handy/0@1920x1080": {}, "Zwei/0@1920x1080": {}}), encoding="utf-8")
+    (platz / orte.LAGEN_ORDNER).mkdir()
+    (platz / orte.LAGEN_ORDNER / "lage.json").write_text("{}", encoding="utf-8")
+    for name, ort in (("a", "Raum"), ("b", "Buero"), ("c", None)):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "aufnahme.json").write_text(json.dumps({"aufnahme_id": name, "ort": ort}), encoding="utf-8")
+    orte.zuletzt_merken(tmp_path, "Raum")
+    assert orte.inhalt(tmp_path, "Raum") == {"fokus": 1, "optik": 2, "lagen": 1, "aufnahmen": ["a"]}
+    assert orte.inhalt(tmp_path, "Buero") == {"fokus": 0, "optik": 0, "lagen": 0, "aufnahmen": ["b"]}
+    orte.loeschen(tmp_path, "Raum")
+    assert orte.liste(tmp_path) == ["Buero"] and not platz.exists() and orte.zuletzt(tmp_path) is None
+    assert (tmp_path / "a" / "aufnahme.json").is_file()
+    with pytest.raises(orte.OrtFehler, match="gibt es nicht"):
+        orte.loeschen(tmp_path, "Raum")
+    with pytest.raises(orte.OrtFehler):
+        orte.loeschen(tmp_path, "../a")
+    assert (tmp_path / "a").is_dir()
+
+
 def test_fokus_je_ort(tmp_path, attrappe):
     """Zwei Orte merken sich verschiedene Werte; „fest“ nimmt den des gewählten Orts."""
     k = AgentKamera("127.0.0.1", attrappe.http_port)

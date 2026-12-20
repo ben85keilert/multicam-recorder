@@ -39,6 +39,12 @@ def sicht(jpeg: bytes) -> Sicht | None:
     return Sicht(bild, ecken)
 
 
+def codes(jpeg: bytes) -> set[int]:
+    """Welche der Blätter für Lage und Boden im Vorschaubild zu sehen sind (ihre Nummern)."""
+    bild = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_GRAYSCALE)
+    return set() if bild is None else set(kalibrieren.codes_finden(bild))
+
+
 class Abdeckung:
     """Zählt mit, in welchen Feldern der Bildfläche die Tafel schon lag (Raster wie `Optik.abdeckung`)."""
 
