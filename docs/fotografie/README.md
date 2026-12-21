@@ -6,7 +6,8 @@ fotografieren und filmen möchten. Jedes Kapitel beginnt dort, wo die Fotografie
 Lehrbuchoptik abweicht, und endet mit dem, was daraus für die Praxis folgt.
 
 Die Zahlenbeispiele gelten für die beiden Handys des Projekts, Google Pixel 10 und Xiaomi 11T
-(Modell 21081111RG). Stand: 20.12.2026.
+(Modell 21081111RG). Stand: 20.12.2026; die Kapitel 1 bis 3 am 21.12.2026 ausführlicher gefasst,
+mit Strahlenbildern und einem [Glossar](glossar.md).
 
 ## Kapitel
 
@@ -22,6 +23,8 @@ Die Zahlenbeispiele gelten für die beiden Handys des Projekts, Google Pixel 10 
 | 8 | [Licht setzen](08-licht-setzen.md) | Wie viel Licht braucht der Aufnahmeort, und welches? |
 | 9 | [Praxis: bessere Fotos und Videos](09-praxis-handy.md) | Was folgt daraus für die Hand? |
 | 10 | [Versuche mit den eigenen Geräten](10-versuche.md) | Wie prüft man das alles selbst nach? |
+
+Begriffe und Formelzeichen der Kapitel 1 bis 3 stehen im [Glossar](glossar.md).
 
 **Lesereihenfolge.** Kapitel 1 bis 4 bauen aufeinander auf. Wer nur kalibrieren will, liest 3, 4
 und 5. Wer nur besser fotografieren will, liest 1, 2 und 9 und schlägt den Rest über die
