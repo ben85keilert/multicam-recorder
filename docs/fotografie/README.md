@@ -6,8 +6,9 @@ fotografieren und filmen möchten. Jedes Kapitel beginnt dort, wo die Fotografie
 Lehrbuchoptik abweicht, und endet mit dem, was daraus für die Praxis folgt.
 
 Die Zahlenbeispiele gelten für die beiden Handys des Projekts, Google Pixel 10 und Xiaomi 11T
-(Modell 21081111RG). Stand: 20.12.2026; die Kapitel 1 bis 3 am 21.12.2026 ausführlicher gefasst,
-mit Strahlenbildern und einem [Glossar](glossar.md).
+(Modell 21081111RG). Stand: 20.12.2026; am 21.12.2026 sind alle Kapitel ausführlicher gefasst
+worden, mit Herleitungen in Schritten, Zahlenbeispielen, Bildern und einem
+[Glossar](glossar.md).
 
 ## Kapitel
 
@@ -24,7 +25,9 @@ mit Strahlenbildern und einem [Glossar](glossar.md).
 | 9 | [Praxis: bessere Fotos und Videos](09-praxis-handy.md) | Was folgt daraus für die Hand? |
 | 10 | [Versuche mit den eigenen Geräten](10-versuche.md) | Wie prüft man das alles selbst nach? |
 
-Begriffe und Formelzeichen der Kapitel 1 bis 3 stehen im [Glossar](glossar.md).
+Begriffe und Formelzeichen aller Kapitel stehen im [Glossar](glossar.md). Jeder Fachbegriff ist
+dort erklärt, wo er zum ersten Mal gebraucht wird; das Glossar ist zum Nachschlagen, wenn man
+mitten in einem Kapitel einsteigt.
 
 **Lesereihenfolge.** Kapitel 1 bis 4 bauen aufeinander auf. Wer nur kalibrieren will, liest 3, 4
 und 5. Wer nur besser fotografieren will, liest 1, 2 und 9 und schlägt den Rest über die
@@ -49,7 +52,8 @@ Fehlertabelle in Kapitel 9 nach.
 
 Bezeichnungen: $N$ Blendenzahl, $f$ Brennweite, $A = f/N$ Durchmesser der Öffnung, $t$
 Belichtungszeit, $S$ ISO, $E$ Beleuchtungsstärke am Motiv, $f_\mathrm{px}$ Brennweite in Pixeln,
-$D = 1/s$ Abstand in Dioptrien.
+$D = 1/s$ Abstand in Dioptrien, $v$ Geschwindigkeit quer zur Blickrichtung, $Z$ Abstand des
+Motivs, $T_r$ Durchlaufzeit des Sensors. Alle Zeichen stehen im [Glossar](glossar.md).
 
 | Größe | Formel | Kapitel |
 |---|---|---|
@@ -62,9 +66,16 @@ $D = 1/s$ Abstand in Dioptrien.
 | Unschärfe durch Fehlfokus, in Pixeln | $f_\mathrm{px}\cdot A\cdot \Delta D$ | 3 |
 | hyperfokale Entfernung | $H = f^2/(N c)$ | 3 |
 | Bewegungsunschärfe, in Pixeln | $f_\mathrm{px} v t/Z$ | 4 |
+| Verschlusswinkel | 360° mal Belichtungszeit durch Bilddauer | 4 |
+| Scherung über das ganze Bild, in Pixeln | $f_\mathrm{px} v T_r/Z$ | 4 |
 | Rest des Flimmerns | $\sin(\pi f t)/(\pi f t)$, als Betrag | 4 |
 | Lochkamera | $u = f_x X/Z + c_x$ | 5 |
+| Verschiebung durch radiale Verzeichnung, in Pixeln | $f_\mathrm{px} k_1 r^3$ | 5 |
+| Rückprojektionsfehler | Wurzel aus dem Mittel der quadrierten Abstände | 5 |
+| Rauschen nach Mitteln von $n$ Bildern oder Pixeln | sinkt mit $\sqrt{n}$ | 6 |
 | nötiger Lichtstrom | $\Phi = E A_\mathrm{Raum}/\eta$ | 8 |
+| Breite des Halbschattens | $w = D a/d$ (Quelle mal Abstand der Schattenfläche durch Abstand der Quelle) | 8 |
+| Licht einer kleinen Quelle | fällt mit $1/d^2$ | 8 |
 
 ## Wie die Aussagen gekennzeichnet sind
 

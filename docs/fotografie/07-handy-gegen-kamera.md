@@ -1,6 +1,6 @@
 # 7 Handy gegen Kamera
 
-[← Vom Sensor zur Datei](06-vom-sensor-zur-datei.md) · [Übersicht](README.md) · [Licht setzen →](08-licht-setzen.md)
+[← Vom Sensor zur Datei](06-vom-sensor-zur-datei.md) · [Übersicht](README.md) · [Glossar](glossar.md) · [Licht setzen →](08-licht-setzen.md)
 
 **Kurz:**
 
@@ -15,9 +15,22 @@
 
 ## 7.1 Die Zahlen nebeneinander
 
-Als große Kamera dient ein Beispiel: Kleinbild mit 24 Megapixeln und ein Objektiv mit 28 mm und
-f/2, das denselben Ausschnitt zeigt wie das Video des Pixel 10. Die Sensorwerte der großen Kamera
-sind die gemessenen der Sony α7 III aus [Kapitel 1](01-licht-sensor-iso.md).
+Dieses Kapitel führt keine neue Physik ein; es stellt nebeneinander, was die Kapitel 1 bis 6
+einzeln hergeleitet haben. Als große Kamera dient ein Beispiel: Kleinbild (Sensor 36 × 24 mm,
+auch Vollformat genannt) mit 24 Megapixeln und ein Objektiv mit 28 mm und f/2, das denselben
+Ausschnitt zeigt wie das Video des Pixel 10. Die Sensorwerte der großen Kamera sind die
+gemessenen der Sony α7 III aus [Kapitel 1](01-licht-sensor-iso.md).
+
+![Die Öffnungen der Hauptkameras beider Handys, des Tele am Pixel 10 und zweier Kleinbildobjektive als Kreise im selben Maßstab](bilder/oeffnungen.svg)
+
+Das Bild zeigt den Unterschied, aus dem fast alles Weitere folgt: die Öffnung, also den
+Durchmesser, durch den das Objektiv Licht sammelt (Brennweite geteilt durch Blendenzahl,
+[Kapitel 1](01-licht-sensor-iso.md)). Die Blendenzahlen sind fast gleich, f/1,7 gegen f/2; die
+Öffnungen sind es nicht, 2,7 mm gegen 14 mm. Bei gleichem Bildausschnitt bestimmt die Fläche der
+Öffnung, wie viel Licht aus der Szene im Bild ankommt, und ihr Durchmesser, wie schnell die
+Unschärfe neben der Schärfeebene wächst ([Kapitel 2](02-brennweite-sensorgroesse.md),
+„Äquivalenz“; [Kapitel 3](03-fokus-schaerfentiefe.md), 3.2). Die Zahlen unter den Kreisen sind
+*eigene Rechnung*, `bilder/zeichnen.py`.
 
 | | Pixel 10, Hauptkamera | Xiaomi 11T, Hauptkamera | Kleinbild, 28 mm f/2 | Kapitel |
 |---|---|---|---|---|
@@ -33,17 +46,37 @@ sind die gemessenen der Sony α7 III aus [Kapitel 1](01-licht-sensor-iso.md).
 | Zeit je Bild in einer bekannten Uhr | ja (`REALTIME`) | ja (`REALTIME`) | *aus dem Gedächtnis:* in der Regel nicht | 4 |
 | vom Rechner steuerbar | ja, über die eigene App | ja | je nach Hersteller, meist eingeschränkt | – |
 
-Alle Zahlen der Handys aus den genannten Kapiteln (dort mit Quellen); „Licht je Bild“ ist
-Sensorfläche geteilt durch das Quadrat der Blendenzahl, bezogen auf das Pixel 10 (*eigene
-Rechnung*). Die Zeile zur Durchlaufzeit nach [1] und [2].
+Alle Zahlen der Handys aus den genannten Kapiteln (dort mit Quellen); die Zeile zur
+Durchlaufzeit nach [1] und [2]. „Licht je Bild“ ist Sensorfläche geteilt durch das Quadrat der
+Blendenzahl, bezogen auf das Pixel 10 (*eigene Rechnung*): Die Lichtmenge je Sensorfläche geht mit
+$1/N^2$, mal der Fläche ist das die Lichtmenge im ganzen Bild. Für Kleinbild sind das
+$864/2^2 = 216$, für das Pixel 10 $31/1{,}7^2 = 10{,}7$, das Verhältnis ist 20. Die Fläche der
+Öffnung im Bild oben ergibt mit 27 etwas mehr, weil das Video nur einen Teil der Sensorfläche des
+Pixel 10 nutzt und die Tabelle mit der ganzen rechnet.
+
+Wie die Zeilen zu lesen sind:
+
+- **Sättigung** ist die größte Ladung, die ein Pixel fasst, **Helligkeitsumfang** das Verhältnis
+  von dort bis zum Rauschen, in Blendenstufen (Faktoren 2). Vier Stufen Unterschied heißen: Die
+  große Kamera fasst im selben Bild einen 16-mal größeren Helligkeitsunterschied (Kapitel 1).
+- **Beugungsscheibchen gegen Pixel:** Am Handy ist das kleinste Scheibchen, das die Optik
+  liefern kann, dreimal so groß wie ein Pixel; an der großen Kamera ist es kleiner als ein Pixel.
+  Dort begrenzt der Sensor die Auflösung, am Handy die Optik (Kapitel 2).
+- **Zeit je Bild in einer bekannten Uhr:** Android liefert zu jedem Bild den Beginn der
+  Belichtung in der Uhr des Systems (`REALTIME`); damit lassen sich die Bilder mehrerer Geräte
+  zeitlich zuordnen (Kapitel 4).
 
 ## 7.2 Wo das Handy gewinnt
 
 **Schärfentiefe.** Was beim Porträt stört, hilft bei der Messung: Eine Person, die sich zwischen
 1,5 und 5 m bewegt, bleibt ohne Nachführen scharf, und ein fest gesperrter Fokus genügt
 ([Kapitel 3](03-fokus-schaerfentiefe.md)). Eine große Kamera müsste dafür auf f/8 bis f/11
-abblenden und verlöre damit ihren Lichtvorteil fast ganz: f/9 an Kleinbild sammelt je Bild so viel
-Licht wie das Pixel 10 bei f/1,7 ([Kapitel 2](02-brennweite-sensorgroesse.md)). Bei gleicher
+abblenden (die Blende schließen, also die Öffnung verkleinern) und verlöre damit ihren
+Lichtvorteil fast ganz: f/9 an Kleinbild sammelt je Bild so viel Licht wie das Pixel 10 bei f/1,7
+([Kapitel 2](02-brennweite-sensorgroesse.md)). Die Rechnung dazu: Die Blendenzahl des Handys mal
+dem Formatfaktor, $1{,}7 \cdot 5{,}4 = 9{,}2$; bei dieser Blende ist die Öffnung des
+Kleinbildobjektivs so groß wie die des Handys, rund 3 mm, und gleiche Öffnung bei gleichem
+Bildwinkel heißt gleiche Schärfentiefe und gleich viel Licht. Bei gleicher
 Schärfentiefe und gleichem Bildwinkel sind Handy und große Kamera in der Lichtmenge gleichauf.
 Das ist der Kern der Äquivalenz, und er wird oft übersehen.
 
@@ -70,23 +103,38 @@ ist offen.
 ## 7.3 Wo das Handy verliert
 
 **Bewegung bei wenig Licht.** Hier hilft kein Rechnen, weil sich bewegte Bilder nicht mitteln
-lassen. Die große Kamera kann die Blende öffnen und hat dann den Faktor 20 an Licht; bei 5 ms in
-Zimmerlicht ist das der Unterschied zwischen einem Rauschabstand von 18 und einem von 80 im
-fertigen Videopixel (*eigene Rechnung:* Wurzel aus 20, mal dem Wert aus Kapitel 1).
+lassen. Die große Kamera kann die Blende öffnen und hat dann den Faktor 20 an Licht. Der
+Rauschabstand wächst mit der Wurzel der Lichtmenge, also um den Faktor 4,5: Bei 5 ms in
+Zimmerlicht (150 lx) ist das der Unterschied zwischen einem Rauschabstand von 18 und einem von 80
+im fertigen Videopixel (*eigene Rechnung:* Wurzel aus 20, mal dem Wert aus Kapitel 1). Zur
+Einordnung: Die Norm nennt 10 „annehmbar“ und 40 „ausgezeichnet“ (Kapitel 1).
 
 **Unscharfer Hintergrund.** Optisch nicht zu haben; das gerechnete Porträt scheitert an Haaren,
 Brillen und allem, was die Tiefenkarte nicht auflöst (*aus dem Gedächtnis, ungeprüft*).
 
 **Lange Brennweiten.** Das Tele des Pixel 10 hat 4,4 mm Öffnung
 ([Kapitel 2](02-brennweite-sensorgroesse.md)); ein Kleinbildobjektiv mit 100 mm und f/2,8 hat
-36 mm. Im Quadrat ist das ein Faktor 66 an Licht.
+36 mm. Im Quadrat ist das ein Faktor 66 an Licht (die beiden rechten Kreise im Bild zu 7.1 gegen
+den dritten). Eine lange Brennweite braucht für dieselbe Blendenzahl eine entsprechend große
+Öffnung, und für eine Linse von 36 mm Durchmesser ist an einem Handy kein Platz (*eigene
+Folgerung*).
 
-**Helles Licht im Video.** Ohne Blende bleibt nur die Belichtungszeit. Für die halbe Bilddauer
-([Kapitel 4](04-zeit-verschluss-flimmern.md)) ist es draußen zu hell: Bei 10 000 lx, f/1,7 und
-ISO 50 ergibt die Belichtungsgleichung 1,4 ms; für 20 ms fehlt ein Graufilter mit knapp vier
-Blendenstufen, in der Sonne (100 000 lx) mit sieben (*eigene Rechnung; ISO 50 als niedrigste ISO
-angenommen*). Ohne Filter wirkt Bewegung im Video abgehackt. Für die Messung ist die kurze Zeit
-erwünscht.
+**Helles Licht im Video.** Eine große Kamera hat drei Stellgrößen für die Helligkeit: Blende,
+Zeit und ISO. Am Handy ist die Blende fest, und ist die ISO am unteren Anschlag, bleibt nur die
+Belichtungszeit. Für die halbe Bilddauer ([Kapitel 4](04-zeit-verschluss-flimmern.md)) ist es
+draußen zu hell:
+
+![Belichtungszeit des Pixel 10 über der Beleuchtungsstärke bei ISO 50, ohne Filter und mit Graufiltern von 4 und 7 Blendenstufen](bilder/helles_licht.svg)
+
+Die unterste Linie ist die Belichtungsgleichung aus [Kapitel 1](01-licht-sensor-iso.md), nach
+der Zeit aufgelöst, $t = 250 N^2/(E S)$. Bei 10 000 lx, f/1,7 und ISO 50 ergibt sie
+$250 \cdot 2{,}89/(10\ 000 \cdot 50)$ s = 1,4 ms. Das orangefarbene Band ist die halbe Bilddauer,
+17 bis 21 ms. Die Linie erreicht es nur unter 1000 lx. Draußen fehlt ein **Graufilter**
+(Neutraldichtefilter, ND): ein Filter, das alle Farben gleich stark abschwächt [7]. Ein Filter
+ND16 lässt ein Sechzehntel durch, das sind vier Blendenstufen; ND128 sind sieben [7]. Für 20 ms
+braucht es bei 10 000 lx knapp vier Stufen, in der Sonne (100 000 lx) sieben (*eigene Rechnung;
+ISO 50 als niedrigste ISO angenommen*). Ohne Filter wirkt Bewegung im Video abgehackt
+(Kapitel 4, 4.2). Für die Messung ist die kurze Zeit erwünscht.
 
 **Helligkeitsumfang im Einzelbild.** Etwa vier Blendenstufen weniger (Kapitel 1). Beim Foto
 gleicht die Serie es aus, im Video nur zum Teil.
@@ -119,7 +167,10 @@ Die Kamera des Laptops, wie sie am 14.12.2026 vermessen wurde (`docs/plan.md`, �
 | Zeit je Bild | Zeit des Treibers beim Eintreffen | Beginn der Belichtung am Sensor |
 
 Der unruhige Takt ist der wichtigste Unterschied: Die Webcam liefert Bilder, wann der Treiber sie
-hat, das Handy im Takt des Sensors. Als dritte Perspektive taugt sie trotzdem (Prüfliste 8: Hände
+hat, das Handy im Takt des Sensors. Bei der Webcam schwankt der Abstand zweier Bilder zwischen
+32 und 36 ms, und die Zeit, die an jedem Bild steht, ist die seines Eintreffens im Rechner, nicht
+die seiner Belichtung; wie lange es unterwegs war, ist nicht bekannt. Bei einer Hand mit 0,5 m/s
+sind 4 ms Unsicherheit 2 mm (*eigene Rechnung*). Als dritte Perspektive taugt sie trotzdem (Prüfliste 8: Hände
 treffen sich in beiden Videos im selben Bild); für Sensorgröße und Blende gibt es keine Angaben.
 
 ## 7.5 Was daraus für das Projekt folgt
@@ -136,8 +187,8 @@ treffen sich in beiden Videos im selben Bild); für Sensorgröße und Blende gib
 
 ## Quellen
 
-Gelesen am 20.12.2026 für dieses Tutorial. „Volltext“: als Text gelesen; „Seite“: Webseite
-abgerufen und die Stelle darin gefunden.
+Gelesen am 20.12.2026 für dieses Tutorial, Quelle 7 am 21.12.2026. „Volltext“: als Text gelesen;
+„Seite“: Webseite abgerufen und die Stelle darin gefunden.
 
 1. L. Masson, F. Cao, C. Viard, F. Guichard (DxO Labs), „Device and algorithms for camera timing
    evaluation“, Proc. SPIE 9016 (2014), 90160G, DOI 10.1117/12.2042161 (Volltext, Fassung der
@@ -155,6 +206,8 @@ abgerufen und die Stelle darin gefunden.
 5. DPReview, Vergleich der Pixel-10-Reihe, 22.08.2025: https://www.dpreview.com/?p=182754 (Seite).
 6. Apple Support, „If your iPhone or iPad gets too hot or too cold“, 14.05.2026:
    https://support.apple.com/en-us/118431 (Seite).
+7. Wikipedia, „Neutral-density filter“: https://en.wikipedia.org/wiki/Neutral-density_filter
+   (Seite; Einleitung und Tabelle im Abschnitt „Ratings“: ND16 vier, ND128 sieben Blendenstufen).
 
 Messwerte der eigenen Geräte: `android/README.md`, Prüfliste; `docs/plan.md`, „Webcam-Probe“.
-Rechnungen: `bilder/zeichnen.py`.
+Rechnungen und Bilder: `bilder/zeichnen.py`.

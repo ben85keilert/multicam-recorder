@@ -20,7 +20,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import matplotlib.ticker  # noqa: E402
 import numpy as np  # noqa: E402
-from matplotlib.patches import Arc, Circle, FancyBboxPatch, Polygon, Rectangle  # noqa: E402
+from matplotlib.patches import Arc, Circle, FancyBboxPatch, Polygon, Rectangle, Wedge  # noqa: E402
 
 ZIEL = Path(__file__).parent
 
@@ -411,17 +411,23 @@ def bild_blendenreihe() -> None:
     speichern(fig, "blendenreihe.svg")
 
 
-def bild_rauschen_bilder() -> None:
-    """Wie ein Rauschabstand aussieht: dasselbe Motiv, gezählt mit immer mehr Elektronen."""
-    n = 96
+def testmotiv(n: int = 96, kreis_x: float = 26.0) -> np.ndarray:
+    """Testmotiv aus Kreis, grauer Fläche und drei Streifenmustern; Werte 0 bis 1, die hellen Flächen sind 1."""
     yy, xx = np.mgrid[0:n, 0:n]
     motiv = np.full((n, n), 0.45)
-    motiv[(xx - 26) ** 2 + (yy - 30) ** 2 < 17 ** 2] = 1.0
+    motiv[(xx - kreis_x) ** 2 + (yy - 30) ** 2 < 17 ** 2] = 1.0
     for x0, periode in ((54, 12), (54, 6), (54, 3)):
         zeilen = {12: (8, 34), 6: (40, 62), 3: (68, 88)}[periode]
         streifen = ((xx - x0) % periode) < periode / 2
         motiv[(yy >= zeilen[0]) & (yy < zeilen[1]) & (xx >= x0) & (xx < 90) & streifen] = 1.0
     motiv[(yy >= 62) & (yy < 86) & (xx >= 8) & (xx < 44)] = 0.72
+    return motiv
+
+
+def bild_rauschen_bilder() -> None:
+    """Wie ein Rauschabstand aussieht: dasselbe Motiv, gezählt mit immer mehr Elektronen."""
+    n = 96
+    motiv = testmotiv(n)
     stufen = (4, 25, 100, 1600)
     zufall = np.random.default_rng(1)
     fig, achsen = plt.subplots(2, len(stufen), figsize=(7, 3.95))
@@ -1127,6 +1133,216 @@ def bild_rolling_shutter() -> None:
     speichern(fig, "rolling_shutter.svg")
 
 
+def bild_bewegung_geometrie() -> None:
+    """Zentralprojektion eines bewegten Punktes: Weg im Bild = Weg in der Szene mal Bildweite durch Abstand."""
+    fig, ax = plt.subplots(figsize=(7, 3.1))
+    leere_achse(ax, (-4.5, 3.4), (-1.42, 1.5), gleich=True)
+    z, weg, f = 3.4, 1.0, 1.5                            # Abstand, Weg des Punktes, Bildweite (Zeichnungsmaße)
+    bild = f * weg / z
+    optische_achse(ax, -4.4, f + 0.12)
+    ax.add_patch(Polygon([(0, 0), (-z, 0), (-z, weg)], closed=True, facecolor=HELLBLAU, edgecolor="none", zorder=2))
+    ax.add_patch(Polygon([(0, 0), (f, 0), (f, -bild)], closed=True, facecolor=HELLORANGE, edgecolor="none", zorder=2))
+    ax.plot([-z, f], [weg, -bild], color=BLAU, linewidth=1.4, zorder=3)
+    linse(ax, 0, 0.5, 0.15)
+    sensor(ax, f, 0.8)
+    ax.plot([-z], [0], "o", markerfacecolor="white", markeredgecolor=TEXT, markersize=7, zorder=7)
+    ax.plot([-z], [weg], "o", color=TEXT, markersize=7, zorder=7)
+    pfeil(ax, (-z - 0.22, 0.04), (-z - 0.22, weg - 0.04), TEXT, 1.4)
+    ax.text(-z - 0.34, weg / 2, "Weg in der\nBelichtungszeit:\nv·t", ha="right", va="center", fontsize=9, color=TEXT, linespacing=1.3)
+    ax.plot([f], [0], "o", markerfacecolor="white", markeredgecolor=ORANGE, markersize=6, zorder=7)
+    ax.plot([f], [-bild], "o", color=ORANGE, markersize=6, zorder=7)
+    ax.annotate("Weg auf dem Sensor:\nv·t·f/Z,\nin Pixeln f_px·v·t/Z", (f + 0.05, -bild / 2), xytext=(f + 0.32, -bild / 2 - 0.05), fontsize=9, color=TEXT,
+                va="center", linespacing=1.3, arrowprops=dict(arrowstyle="-", color=NEBEN, linewidth=0.8))
+    mass(ax, (-z, -0.95), (0, -0.95), "Abstand Z", versatz=(0, -3), va="top")
+    mass(ax, (0, -0.95), (f, -0.95), "Bildweite ≈ f", versatz=(0, -3), va="top")
+    ax.text(0, 0.6, "Objektiv", ha="center", va="bottom", fontsize=8.6, color=TEXT)
+    ax.text(f, 0.86, "Sensor", ha="center", va="bottom", fontsize=8.6, color=TEXT)
+    ax.set_title("Ähnliche Dreiecke: Der Weg wird im Verhältnis f : Z verkleinert", loc="left", fontsize=10.5, color=TEXT)
+    speichern(fig, "bewegung_geometrie.svg")
+
+
+def verwischen(bild: np.ndarray, breite: float) -> np.ndarray:
+    """Waagerechte Bewegungsunschärfe: Mittel über ein Fenster von `breite` Pixeln (auch gebrochen)."""
+    if breite <= 1:
+        return bild
+    voll = int(math.floor((breite - 1) / 2))
+    rest = (breite - 1 - 2 * voll) / 2
+    kern = np.concatenate([[rest], np.ones(2 * voll + 1), [rest]]) / breite
+    rand = len(kern) // 2
+    gepolstert = np.pad(bild, ((0, 0), (rand, rand)), mode="edge")
+    return np.array([np.convolve(z, kern, mode="valid") for z in gepolstert])
+
+
+def tafel_muster(feld_px: int, spalten: int = 3, zeilen: int = 2) -> np.ndarray:
+    """Ausschnitt eines Blatts nach Art der Optik-Tafel: Schachbrett, in den weißen Feldern ein Code aus 6 × 6 Zellen.
+
+    Die Codes sind ausgewürfelt, keine echten ArUco-Marken; es geht nur um die Größe der Zellen.
+    """
+    zufall = np.random.default_rng(7)
+    bild = np.ones((zeilen * feld_px, spalten * feld_px))
+    zelle = feld_px * 0.75 / 6
+    for zl in range(zeilen):
+        for sp in range(spalten):
+            y0, x0 = zl * feld_px, sp * feld_px
+            if (zl + sp) % 2 == 0:
+                bild[y0:y0 + feld_px, x0:x0 + feld_px] = 0.0
+                continue
+            bits = np.zeros((6, 6))
+            bits[1:5, 1:5] = zufall.integers(0, 2, (4, 4))
+            rand = feld_px * 0.125
+            for i in range(6):
+                for j in range(6):
+                    ya, yb = (int(round(y0 + rand + k * zelle)) for k in (i, i + 1))
+                    xa, xb = (int(round(x0 + rand + k * zelle)) for k in (j, j + 1))
+                    bild[ya:yb, xa:xb] = bits[i, j]
+    return bild
+
+
+def bild_bewegung_muster() -> None:
+    """Das Optik-Blatt in 0,8 m, mit 0,3 m/s bewegt: so sieht die Verwischung bei vier Belichtungszeiten aus."""
+    f_px = GERAETE["Pixel 10"]["f_px"]
+    abstand, v = 0.8, 0.3
+    feld = int(round(f_px * 0.036 / abstand))            # 36-mm-Feld der Optik-Tafel in Pixeln
+    muster = 0.08 + 0.84 * tafel_muster(feld)
+    fig, achsen = plt.subplots(1, 4, figsize=(7, 1.95))
+    for ax, ms in zip(achsen, (0, 5, 10, 30)):
+        breite = f_px * v * ms / 1000 / abstand
+        ax.imshow(verwischen(muster, breite), cmap="gray", vmin=0, vmax=1, interpolation="nearest")
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.grid(False)
+        for rand in ax.spines.values():
+            rand.set_visible(False)
+        ax.set_title("ruhig" if ms == 0 else f"{ms} ms: {de(breite)} Pixel", fontsize=9, color=TEXT)
+    fig.suptitle(f"Optik-Blatt in 0,8 m, mit 0,3 m/s nach rechts bewegt (Feld {feld} Pixel, Zelle eines Codes {de(feld * 0.125)} Pixel)",
+                 x=0.02, ha="left", fontsize=9.6, color=TEXT)
+    fig.subplots_adjust(wspace=0.08, top=0.76)
+    speichern(fig, "bewegung_muster.svg")
+
+
+def bild_verschlusswinkel() -> None:
+    """Belichtung als Teil der Bilddauer; die Balken sind zugleich die Spur eines gleichmäßig bewegten Punktes."""
+    bild = 1000 / 30
+    reihen = ((30.0, "30 ms, fast die ganze Bilddauer: lange Striche, kaum Lücken"),
+              (bild / 2, "16,7 ms, die halbe Bilddauer: Strich und Lücke gleich lang"),
+              (10.0, "10 ms"), (5.0, "5 ms: kurze Striche, lange Lücken"))
+    fig, (links, ax) = plt.subplots(1, 2, figsize=(7, 3.5), gridspec_kw=dict(width_ratios=(1, 6.2), wspace=0.02))
+    leere_achse(links, (-0.62, 0.62), (-0.55, len(reihen) - 0.45), gleich=True)
+    for i, (ms, text) in enumerate(reihen):
+        y = len(reihen) - 1 - i
+        winkel = 360 * ms / bild
+        links.add_patch(Circle((0, y), 0.36, facecolor="#8a8a8a", edgecolor=TEXT, linewidth=0.8))
+        links.add_patch(Wedge((0, y), 0.36, 90 - winkel, 90, facecolor="white", edgecolor=TEXT, linewidth=0.8))
+        links.plot([0], [y], "o", color=TEXT, markersize=2.5)
+        links.text(0, y - 0.4, f"{winkel:.0f}°", ha="center", va="top", fontsize=8.6, color=TEXT)
+        for k in range(3):
+            ax.add_patch(Rectangle((k * bild, y - 0.13), ms, 0.26, facecolor=BLAU, edgecolor="none", alpha=0.85))
+        ax.text(0.6, y + 0.2, text, ha="left", va="bottom", fontsize=8.6, color=TEXT, bbox=dict(facecolor="white", edgecolor="none", pad=1.0))
+    for k in range(4):
+        ax.axvline(k * bild, color=NEBEN, linewidth=0.8, linestyle=(0, (4, 3)), zorder=0)
+    ax.set_xlim(-1, 3 * bild + 1)
+    ax.set_ylim(-0.55, len(reihen) - 0.45)
+    ax.set_yticks([])
+    ax.grid(False)
+    ax.spines["left"].set_visible(False)
+    ax.set_xticks([0, bild, 2 * bild, 3 * bild])
+    ax.set_xticklabels(["0", "33,3", "66,7", "100"])
+    ax.set_xlabel("Zeit (ms) bei 30 Bildern je Sekunde; gestrichelt: Beginn eines Bildes")
+    fig.suptitle("Blau: belichtet. Zugleich die Spur eines gleichmäßig bewegten Punktes im Film",
+                 x=0.02, y=0.97, ha="left", fontsize=10.5, color=TEXT)
+    speichern(fig, "verschlusswinkel.svg")
+
+
+def bild_scherung() -> None:
+    """Rolling Shutter: ein senkrechter Stab, der sich quer bewegt, steht in der Aufnahme schräg."""
+    fig, (links, rechts) = plt.subplots(1, 2, figsize=(7, 2.95), gridspec_kw=dict(wspace=0.32))
+    breite, hoehe, stab, schub = 16.0, 9.0, 1.6, 3.2
+    for ax in (links, rechts):
+        leere_achse(ax, (-3.6, breite + 0.4), (-2.1, hoehe + 0.4), gleich=True)
+        ax.add_patch(Rectangle((0, 0), breite, hoehe, facecolor="white", edgecolor=NEBEN, linewidth=1.0))
+    x0 = 5.0
+    links.add_patch(Rectangle((x0 + schub, 0.6), stab, hoehe - 1.2, facecolor=HELLBLAU, edgecolor=BLAU, linewidth=0.9, linestyle=(0, (3, 2))))
+    links.add_patch(Rectangle((x0, 0.6), stab, hoehe - 1.2, facecolor=BLAU, edgecolor="none"))
+    pfeil(links, (x0 + stab / 2, hoehe / 2), (x0 + schub + stab / 2, hoehe / 2), TEXT, 1.4)
+    links.text(x0 + schub + stab + 0.3, hoehe / 2, "v", ha="left", va="center", fontsize=10, color=TEXT)
+    links.text(x0 - 0.3, hoehe - 1.0, "Stab zu\nBeginn", ha="right", va="top", fontsize=8.4, color=TEXT, linespacing=1.3)
+    links.text(x0 + schub + stab + 0.3, 1.5, "Stab nach der\nDurchlaufzeit Tᵣ", ha="left", va="center", fontsize=8.4, color=TEXT, linespacing=1.3)
+    links.set_title("Szene: Der Stab wandert nach rechts", loc="left", fontsize=9.6, color=TEXT)
+    zeilen = 14
+    dy = (hoehe - 1.2) / zeilen
+    for k in range(zeilen):
+        y = hoehe - 0.6 - (k + 1) * dy
+        versatz = schub * (hoehe - (y + dy / 2)) / hoehe
+        rechts.add_patch(Rectangle((x0 + versatz, y), stab, dy * 0.86, facecolor=BLAU, edgecolor="none"))
+    pfeil(rechts, (-0.6, hoehe), (-0.6, 0), NEBEN, 1.0)
+    rechts.text(-0.9, hoehe, "erste Zeile:\nZeit 0", ha="right", va="top", fontsize=8.4, color=TEXT, linespacing=1.3)
+    rechts.text(-0.9, 0, "letzte Zeile:\nZeit Tᵣ", ha="right", va="bottom", fontsize=8.4, color=TEXT, linespacing=1.3)
+    mass(rechts, (x0, -0.7), (x0 + schub, -0.7), "Versatz über die ganze Bildhöhe: f_px·v·Tᵣ/Z", versatz=(0, -3), va="top", groesse=8.4)
+    rechts.plot([x0, x0], [-0.7, 0.4], color=NEBEN, linewidth=0.6)
+    rechts.plot([x0 + schub, x0 + schub], [-0.7, 0.4], color=NEBEN, linewidth=0.6)
+    rechts.set_title("Aufnahme: Jede Zeile sieht ihn etwas später", loc="left", fontsize=9.6, color=TEXT)
+    speichern(fig, "scherung.svg")
+
+
+def flimmer_rest(t_ms: float, hz: float = 100.0) -> float:
+    """Anteil der Schwankung einer Lampe, der nach Mittelung über die Belichtungszeit bleibt."""
+    x = math.pi * hz * t_ms / 1000
+    return abs(math.sin(x) / x)
+
+
+def bild_flimmern_fenster() -> None:
+    """Warum 10 ms nichts vom Flimmern sehen und 5 ms viel: Mittel der Lampenhelligkeit über das Belichtungsfenster."""
+    tiefe = 0.5                                           # Schwankung der Lampe: Helligkeit 1 ± 0,5
+    tau = np.linspace(0, 45, 900)
+    lampe = 1 + tiefe * np.cos(2 * np.pi * tau / 10)
+    fig, achsen = plt.subplots(2, 1, figsize=(7, 4.4), sharex=True, gridspec_kw=dict(hspace=0.42))
+    for ax, dauer, kopf in zip(achsen, (5.0, 10.0), ("Belichtung 5 ms: Je nach Beginn kommt mehr oder weniger Licht zusammen",
+                                                     "Belichtung 10 ms: immer genau eine Periode, immer dasselbe Mittel")):
+        ax.plot(tau, lampe, color=NEBEN, linewidth=1.4)
+        for mitte, farbe, hell in ((10.0, BLAU, HELLBLAU), (25.0 if dauer == 5 else 27.5, ORANGE, HELLORANGE)):
+            t0, t1 = mitte - dauer / 2, mitte + dauer / 2
+            innen = (tau >= t0) & (tau <= t1)
+            ax.fill_between(tau[innen], 0, lampe[innen], color=hell, zorder=1)
+            mittel = 1 + tiefe * math.sin(math.pi * dauer / 10) / (math.pi * dauer / 10) * math.cos(2 * math.pi * mitte / 10)
+            ax.plot([t0, t1], [mittel, mittel], color=farbe, linewidth=2.4, zorder=4)
+            ax.text(mitte, 0.12, f"Mittel\n{de(mittel, 2)}", ha="center", va="bottom", fontsize=8.8, color=TEXT, linespacing=1.3)
+        ax.set_ylim(0, 1.75)
+        ax.set_xlim(0, 45)
+        ax.set_yticks([0, 0.5, 1.0, 1.5])
+        ax.set_yticklabels(["0", "0,5", "1", "1,5"])
+        ax.set_ylabel("Helligkeit der Lampe")
+        ax.set_title(kopf, loc="left", fontsize=9.8, color=TEXT)
+    achsen[1].set_xlabel("Zeit (ms); die Lampe schwankt mit 100 Hz, Periode 10 ms, hier um ±50 %")
+    speichern(fig, "flimmern_fenster.svg")
+
+
+def streifenbild(belichtung_ms: float, durchlauf_ms: float, tiefe: float, phase: float = 0.3, zeilen: int = 90) -> np.ndarray:
+    """Gleichmäßige Wand unter einer 100-Hz-Lampe, zeilenweise belichtet: Helligkeit je Zeile."""
+    zeit = np.arange(zeilen) / zeilen * durchlauf_ms
+    hell = 0.55 * (1 + tiefe * flimmer_rest(belichtung_ms) * np.cos(2 * np.pi * (zeit / 10 + phase))
+                   * (1 if math.sin(math.pi * belichtung_ms / 10) >= 0 else -1))
+    return np.repeat(hell[:, None], zeilen * 16 // 9, axis=1)
+
+
+def bild_flimmerstreifen() -> None:
+    """Aus dem Flimmern in der Zeit werden Streifen im Bild; ihre Stärke hängt an der Belichtungszeit."""
+    tiefe, durchlauf = 0.3, 20.0
+    fig, achsen = plt.subplots(1, 4, figsize=(7, 1.75))
+    for ax, ms in zip(achsen, (2, 5, 8, 10)):
+        ax.imshow(streifenbild(ms, durchlauf, tiefe), cmap="gray", vmin=0, vmax=1, interpolation="bilinear")
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.grid(False)
+        for rand in ax.spines.values():
+            rand.set_visible(False)
+        rest = flimmer_rest(ms)
+        ax.set_title(f"{ms} ms: ±{de(100 * tiefe * rest, 0)} %" if rest > 0.005 else f"{ms} ms: keine Streifen", fontsize=9, color=TEXT)
+    fig.suptitle("Gleichmäßige Wand, Lampe mit ±30 % Schwankung; angenommen: 20 ms Durchlaufzeit, Zeilen waagerecht",
+                 x=0.02, ha="left", fontsize=9.6, color=TEXT)
+    fig.subplots_adjust(wspace=0.08, top=0.74)
+    speichern(fig, "flimmerstreifen.svg")
+
+
 # ---- Kapitel 5: Verzeichnung ---------------------------------------------------------------
 def bild_verzeichnung() -> None:
     fig, achsen = plt.subplots(1, 3, figsize=(7, 2.9))
@@ -1146,6 +1362,577 @@ def bild_verzeichnung() -> None:
     speichern(fig, "verzeichnung.svg")
 
 
+def bild_lochkamera() -> None:
+    """Lochkamera: links der Strahlengang in der Draufsicht, rechts dasselbe in Pixelkoordinaten des Videos."""
+    f_px = GERAETE["Pixel 10"]["f_px"]
+    X, Y, Z = 0.5, -0.3, 3.0                              # Beispielpunkt in Metern; Y zeigt im Kamerasystem nach unten
+    cx, cy = VIDEO[0] / 2, VIDEO[1] / 2
+    u, v = f_px * X / Z + cx, f_px * Y / Z + cy
+    fig, (links, rechts) = plt.subplots(1, 2, figsize=(7, 3.0), gridspec_kw=dict(width_ratios=(1.05, 1), wspace=0.1))
+    leere_achse(links, (-0.75, 5.0), (-1.5, 1.75), gleich=True)
+    f, z, x = 1.3, 4.3, 1.25                              # Zeichnungsmaße
+    optische_achse(links, -0.6, 4.9)
+    links.add_patch(Polygon([(0, 0), (z, 0), (z, x)], closed=True, facecolor=HELLBLAU, edgecolor="none", zorder=1))
+    links.add_patch(Polygon([(0, 0), (f, 0), (f, f * x / z)], closed=True, facecolor=HELLORANGE, edgecolor="none", zorder=2))
+    links.plot([0, z], [0, x], color=BLAU, linewidth=1.4, zorder=3)
+    links.plot([f, f], [-0.75, 0.95], color=TEXT, linewidth=2.2, zorder=4)
+    links.plot([0], [0], "o", color=TEXT, markersize=6, zorder=6)
+    links.plot([z], [x], "o", color=BLAU, markersize=7, zorder=6)
+    links.plot([f], [f * x / z], "o", color=ORANGE, markersize=6, zorder=6)
+    links.text(-0.05, -0.14, "Loch", ha="center", va="top", fontsize=8.6, color=TEXT)
+    links.text(f, 1.0, "Bildebene", ha="center", va="bottom", fontsize=8.6, color=TEXT)
+    links.text(z + 0.1, x + 0.05, "Punkt (X, Z)", ha="center", va="bottom", fontsize=8.6, color=TEXT)
+    mass(links, (z + 0.22, 0), (z + 0.22, x), "X", versatz=(5, 0), ha="left", va="center")
+    mass(links, (0, -0.95), (z, -0.95), "Z", versatz=(0, -3), va="top")
+    mass(links, (0, -0.5), (f, -0.5), "f", versatz=(0, -3), va="top")
+    links.annotate("f·X/Z", (f + 0.04, f * x / z / 2), xytext=(f + 0.5, -0.32), fontsize=9, color=TEXT, va="center",
+                   arrowprops=dict(arrowstyle="-", color=NEBEN, linewidth=0.8))
+    links.set_title("Draufsicht: Strahl durch das Loch", loc="left", fontsize=9.8, color=TEXT)
+    b, h = VIDEO
+    leere_achse(rechts, (-330, b + 60), (h + 290, -250), gleich=True)
+    rechts.add_patch(Rectangle((0, 0), b, h, facecolor=HELLGRAU, edgecolor=NEBEN, linewidth=1.0))
+    pfeil(rechts, (0, 0), (430, 0), TEXT, 1.3)
+    pfeil(rechts, (0, 0), (0, 380), TEXT, 1.3)
+    rechts.text(460, 0, "u", ha="left", va="center", fontsize=10, color=TEXT)
+    rechts.text(-45, 330, "v", ha="right", va="center", fontsize=10, color=TEXT)
+    rechts.text(-30, -40, "(0, 0)", ha="center", va="bottom", fontsize=8.4, color=TEXT)
+    rechts.plot([cx, u, u], [cy, cy, v], color=NEBEN, linewidth=0.9, linestyle=(0, (4, 3)))
+    rechts.plot([cx], [cy], "+", color=TEXT, markersize=11, markeredgewidth=1.4)
+    rechts.plot([u], [v], "o", color=ORANGE, markersize=7, zorder=5)
+    rechts.text(cx - 60, cy + 60, f"Bildmitte $(c_x, c_y)$\n= ({cx:.0f}, {cy:.0f})", ha="right", va="top", fontsize=8.4, color=TEXT, linespacing=1.3)
+    rechts.text((cx + u) / 2, cy + 25, f"{f_px * X / Z:.0f}", ha="center", va="top", fontsize=8.4, color=TEXT)
+    rechts.text(u + 30, (cy + v) / 2, f"{-f_px * Y / Z:.0f}", ha="left", va="center", fontsize=8.4, color=TEXT)
+    rechts.text(u, v - 45, f"({u:.0f}, {v:.0f})", ha="center", va="bottom", fontsize=8.4, color=TEXT)
+    rechts.text(0, h + 60, f"Punkt 0,5 m rechts, 0,3 m über der Achse, 3 m entfernt:\nu = {cx:.0f} + {f_px:.0f} · 0,5/3 = {u:.0f}\n"
+                f"v = {cy:.0f} − {f_px:.0f} · 0,3/3 = {v:.0f}", ha="left", va="top", fontsize=8.4, color=TEXT, linespacing=1.35)
+    rechts.set_title("Dasselbe im Video 1920 × 1080", loc="left", fontsize=9.8, color=TEXT)
+    speichern(fig, "lochkamera.svg")
+    print(f"\nKapitel 5: Lochkamera, Beispielpunkt (0,5; −0,3; 3) m → u = {de(u)}, v = {de(v)} (f_px {f_px:.0f}, Mitte {cx:.0f}, {cy:.0f})")
+
+
+def bild_verzeichnung_kurve() -> None:
+    """Radiale Verzeichnung in Zahlen: Verschiebung in Pixeln über dem Abstand von der Bildmitte, und die Monotonie-Probe."""
+    f_px = GERAETE["Pixel 10"]["f_px"]
+    ecke = math.hypot(VIDEO[0] / 2, VIDEO[1] / 2)
+    fig, (links, rechts) = plt.subplots(1, 2, figsize=(7, 3.5), gridspec_kw=dict(wspace=0.36))
+    px = np.linspace(0, ecke, 200)
+    r = px / f_px
+    for k1, farbe, name in ((0.05, ORANGE, "k₁ = +0,05"), (-0.05, BLAU, "k₁ = −0,05"), (-0.10, BLAU_STUFEN[3], "k₁ = −0,10")):
+        links.plot(px, f_px * k1 * r**3, color=farbe, label=name)
+    for x, y, text in ((VIDEO[1] / 2, -57, "Rand\noben"), (VIDEO[0] / 2, -57, "Rand\nseitlich"), (ecke, 24, "Ecke")):
+        links.axvline(x, color=NEBEN, linewidth=0.8, linestyle=(0, (4, 3)))
+        links.text(x - 12, y, text, ha="right", va="bottom", fontsize=8.2, color=NEBEN, linespacing=1.2)
+    links.set_xlim(0, ecke + 15)
+    links.set_ylim(-62, 34)
+    links.set_xlabel("Abstand von der Bildmitte (Pixel)")
+    links.set_ylabel("Verschiebung (Pixel); negativ: zur Mitte hin")
+    links.legend(loc="upper left", fontsize=8.6)
+    links.set_title("Wie weit die Verzeichnung\neinen Punkt verschiebt", loc="left", fontsize=9.8, color=TEXT)
+    r = np.linspace(0, 0.8, 200)
+    rechts.plot(r, r, color=NEBEN, linewidth=1.0, linestyle=(0, (4, 3)), label="ohne Verzeichnung")
+    rechts.plot(r, r * (1 - 0.05 * r**2), color=BLAU, label="k₁ = −0,05: steigt überall")
+    rechts.plot(r, r * (1 - 0.9 * r**2), color=ORANGE, label="k₁ = −0,9: kehrt um")
+    r_ecke = ecke / f_px
+    rechts.axvline(r_ecke, color=NEBEN, linewidth=0.8, linestyle=(0, (4, 3)))
+    rechts.text(r_ecke - 0.01, 0.02, "Ecke", ha="right", va="bottom", fontsize=8.2, color=NEBEN)
+    for achse in (rechts.xaxis, rechts.yaxis):
+        achse.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda wert, _: de(wert)))
+    rechts.set_xlim(0, 0.8)
+    rechts.set_ylim(0, 0.8)
+    rechts.set_xlabel("Abstand r ohne Verzeichnung (x′, y′)")
+    rechts.set_ylabel("Abstand mit Verzeichnung")
+    rechts.legend(loc="upper left", fontsize=8.6)
+    rechts.set_title("Die Probe: Der Abstand muss\nnach außen immer wachsen", loc="left", fontsize=9.8, color=TEXT)
+    speichern(fig, "verzeichnung_kurve.svg")
+    print("Kapitel 5: radiale Verschiebung f_px·k₁·r³ (Pixel 10, Video)")
+    for name, pixel in (("Rand oben", VIDEO[1] / 2), ("Rand seitlich", VIDEO[0] / 2), ("Ecke", ecke)):
+        zeile(name, f"r = {de(pixel / f_px, 2)}", *(f"k₁ {de(k, 2)}: {de(f_px * k * (pixel / f_px) ** 3, 1)} px" for k in (-0.05, -0.10)),
+              f"{de(100 * 0.05 * (pixel / f_px) ** 2, 1)} % bei k₁ = −0,05")
+
+
+def blatt_im_bild(f_px: float, abstand: float, kippung_grad: float) -> list[np.ndarray]:
+    """Gitterlinien der Optik-Tafel (5 × 7 Felder zu 36 mm), um die senkrechte Achse gekippt, als Linienzüge in Pixeln."""
+    feld, spalten, zeilen = 0.036, 5, 7
+    w = math.radians(kippung_grad)
+    linien = []
+    xs = (np.arange(spalten + 1) - spalten / 2) * feld
+    ys = (np.arange(zeilen + 1) - zeilen / 2) * feld
+    for x in xs:
+        linien.append(np.array([(x, ys[0]), (x, ys[-1])]))
+    for y in ys:
+        linien.append(np.array([(xs[0], y), (xs[-1], y)]))
+    bild = []
+    for linie in linien:
+        tiefe = abstand + linie[:, 0] * math.sin(w)
+        bild.append(np.column_stack([f_px * linie[:, 0] * math.cos(w) / tiefe, f_px * linie[:, 1] / tiefe]))
+    return bild
+
+
+def bild_kippen() -> None:
+    """Warum das Blatt gekippt werden muss: Gerade gehalten sehen zwei verschiedene Kameras dasselbe."""
+    kameras = ((1500.0, 0.5, BLAU, "-", 2.2, "Brennweite 1500 Pixel, Blatt in 0,5 m"), (3000.0, 1.0, ORANGE, (0, (3, 2)), 1.3, "Brennweite 3000 Pixel, Blatt in 1,0 m"))
+    fig, achsen = plt.subplots(1, 2, figsize=(7, 3.9), gridspec_kw=dict(wspace=0.05))
+    for ax, kippung, kopf in zip(achsen, (0, 45), ("Blatt gerade: beide Bilder gleich", "Blatt um 45° gekippt: verschieden")):
+        for f_px, abstand, farbe, strich, dicke, name in kameras:
+            for nr, linie in enumerate(blatt_im_bild(f_px, abstand, kippung)):
+                ax.plot(linie[:, 0], linie[:, 1], color=farbe, linewidth=dicke, linestyle=strich, label=name if nr == 0 else None)
+        ax.set_xlim(-400, 400)
+        ax.set_ylim(-470, 470)
+        ax.set_aspect("equal")
+        ax.axis("off")
+        ax.set_title(kopf, fontsize=9.8, color=TEXT)
+    achsen[0].legend(loc="upper center", bbox_to_anchor=(1.03, 0.02), ncol=2, fontsize=8.8, handlelength=2.4)
+    speichern(fig, "kippen.svg")
+    print("Kapitel 5: Blatt 45° gekippt, Höhe der nahen und der fernen Kante im Bild (252 mm)")
+    for f_px, abstand, *_ in kameras:
+        nah, fern = (f_px * 0.252 / (abstand + vz * 0.09 * math.sin(math.radians(45))) for vz in (-1, 1))
+        zeile(f"{f_px:.0f} px, {de(abstand)} m", de(nah, 0), "px und", de(fern, 0), "px; Verhältnis", de(nah / fern, 2))
+
+
+def bild_rueckprojektion() -> None:
+    """Rückprojektionsfehler: gefundene gegen gerechnete Ecken, links als Übersicht, rechts eine Ecke im Pixelraster."""
+    zufall = np.random.default_rng(3)
+    fig, (links, rechts) = plt.subplots(1, 2, figsize=(7, 3.3), gridspec_kw=dict(wspace=0.3))
+    spalten, zeilen, feld = 4, 6, 60.0
+    gx, gy = np.meshgrid(np.arange(spalten) * feld, np.arange(zeilen) * feld)
+    gefunden = np.column_stack([gx.ravel(), gy.ravel()])
+    rest = zufall.normal(0, 0.5, gefunden.shape)
+    fehler = math.sqrt(float(np.mean(np.sum(rest**2, axis=1))))
+    gross = 30.0
+    for p, d in zip(gefunden, rest):
+        links.plot([p[0], p[0] + gross * d[0]], [p[1], p[1] + gross * d[1]], color=NEBEN, linewidth=1.0, zorder=2)
+    links.plot(gefunden[:, 0], gefunden[:, 1], "o", color=BLAU, markersize=5.5, zorder=3, label="im Bild gefundene Ecke")
+    links.plot(gefunden[:, 0] + gross * rest[:, 0], gefunden[:, 1] + gross * rest[:, 1], "x", color=ORANGE, markersize=6, markeredgewidth=1.6,
+               zorder=4, label="aus dem Modell gerechnete Ecke")
+    links.set_xlim(-45, (spalten - 1) * feld + 45)
+    links.set_ylim((zeilen - 1) * feld + 45, -45)
+    links.set_aspect("equal")
+    links.axis("off")
+    links.legend(loc="upper center", bbox_to_anchor=(0.5, -0.01), fontsize=8.6)
+    links.set_title(f"Ecken eines Bildes,\nAbweichung {gross:.0f}-fach vergrößert", loc="left", fontsize=9.6, color=TEXT)
+    d = np.array([0.55, -0.42])
+    rechts.set_xlim(-1.5, 1.5)
+    rechts.set_ylim(1.5, -1.5)
+    rechts.set_aspect("equal")
+    rechts.set_xticks([-1.5, -0.5, 0.5, 1.5])
+    rechts.set_yticks([-1.5, -0.5, 0.5, 1.5])
+    rechts.set_xticklabels([])
+    rechts.set_yticklabels([])
+    rechts.tick_params(length=0)
+    rechts.grid(True, color="#bdbdbd", linewidth=0.9)
+    for rand in rechts.spines.values():
+        rand.set_visible(True)
+        rand.set_color("#bdbdbd")
+    rechts.plot([0, d[0]], [0, d[1]], color=TEXT, linewidth=1.4, zorder=2)
+    rechts.plot([0], [0], "o", color=BLAU, markersize=9, zorder=3)
+    rechts.plot([d[0]], [d[1]], "x", color=ORANGE, markersize=10, markeredgewidth=2.2, zorder=4)
+    rechts.text(d[0] / 2 - 0.08, d[1] / 2 - 0.1, f"{de(float(np.hypot(*d)), 2)} Pixel", ha="right", va="bottom", fontsize=9, color=TEXT)
+    rechts.text(0, 1.38, "ein Kästchen = ein Pixel", ha="center", va="bottom", fontsize=8.6, color=NEBEN)
+    rechts.set_title(f"Eine Ecke im Pixelraster; Fehler\naller {len(gefunden)} Ecken links: {de(fehler, 2)} Pixel", loc="left", fontsize=9.6, color=TEXT)
+    speichern(fig, "rueckprojektion.svg")
+
+
+def bild_stabilisierung() -> None:
+    """Zwei Arten der Stabilisierung und was sie mit der Optik tun."""
+    fig, (links, rechts) = plt.subplots(1, 2, figsize=(7, 3.0), gridspec_kw=dict(wspace=0.1))
+    leere_achse(links, (-1.9, 2.6), (-1.5, 1.6), gleich=True)
+    f, schub = 1.6, 0.4
+    optische_achse(links, -1.8, 2.0)
+    h = np.linspace(-0.62, 0.62, 40)
+    bauch = 0.08 * (0.08 + 0.92 * (1 - (h / 0.62) ** 2))
+    links.plot(np.concatenate([-bauch, bauch[::-1], [-bauch[0]]]), np.concatenate([h, h[::-1], [h[0]]]), color="#9a9a9a", linewidth=1.0,
+               linestyle=(0, (3, 2)), zorder=3)
+    for y in (-0.4, 0.0, 0.4):
+        links.plot([-1.8, 0, f], [schub + y, schub + y, schub], color=BLAU, linewidth=1.2, zorder=2)
+    linse(links, 0, 0.62, 0.16, y=schub)
+    sensor(links, f, 0.95)
+    links.plot([f], [0], "o", markerfacecolor="white", markeredgecolor="#7a7a7a", markersize=6, zorder=7)
+    links.plot([f], [schub], "o", color=BLAU, markersize=6, zorder=7)
+    links.text(0, schub + 0.68, "Linse nach oben verschoben", ha="center", va="bottom", fontsize=8.4, color=TEXT)
+    links.text(-0.2, -0.3, "gestrichelt:\nRuhelage", ha="right", va="top", fontsize=8.4, color=NEBEN, linespacing=1.3)
+    links.annotate("Die Bildmitte wandert mit: $(c_x, c_y)$\nändert sich von Bild zu Bild", (f - 0.05, schub - 0.03), xytext=(0.5, -1.2), fontsize=8.4,
+                   color=TEXT, ha="center", va="center", linespacing=1.3, arrowprops=dict(arrowstyle="-", color=NEBEN, linewidth=0.8))
+    links.set_title("Optisch: Die Linse (oder der Sensor)\nweicht dem Wackeln aus", loc="left", fontsize=9.6, color=TEXT)
+    leere_achse(rechts, (-0.9, 17.2), (12.6, -1.4), gleich=True)
+    rechts.add_patch(Rectangle((0, 0), 16, 10, facecolor=HELLGRAU, edgecolor=NEBEN, linewidth=1.0))
+    for (x, y), farbe, name in (((0.5, 1.75), BLAU_STUFEN[1], "Bild 1"), ((2.7, 0.35), BLAU_STUFEN[2], "Bild 2"), ((1.6, 1.05), BLAU_STUFEN[3], "Bild 3")):
+        rechts.add_patch(Rectangle((x, y), 12.8, 8.0, facecolor="none", edgecolor=farbe, linewidth=1.6))
+        rechts.text(x + 0.2, y + 0.12, name, ha="left", va="top", fontsize=8.2, color=farbe)
+    rechts.text(8, 10.5, "grau: ganzes Sensorbild; ausgegeben wird\nje Bild ein anderer Ausschnitt", ha="center", va="top", fontsize=8.4, color=TEXT,
+                linespacing=1.3)
+    rechts.set_title("Elektronisch: Der Ausschnitt wandert\nüber das Sensorbild", loc="left", fontsize=9.6, color=TEXT)
+    speichern(fig, "stabilisierung.svg")
+
+
+def bild_lage() -> None:
+    """Draufsicht: zwei Kameras filmen dasselbe Blatt; aus dessen Lage vor jeder Kamera folgt die Lage der Kameras zueinander."""
+    fig, ax = plt.subplots(figsize=(7, 3.5))
+    leere_achse(ax, (-4.1, 4.1), (-1.1, 3.1), gleich=True)
+    blatt = np.array([0.15, 2.35])
+    richtung = np.array([math.cos(math.radians(12)), math.sin(math.radians(12))])
+    kameras = ((np.array([-2.3, 0.0]), BLAU, HELLBLAU, "Kamera 1"), (np.array([2.2, 0.25]), ORANGE, HELLORANGE, "Kamera 2"))
+    for ort, farbe, hell, name in kameras:
+        blick = math.atan2(*(blatt - ort)[::-1])
+        kegel = [ort] + [ort + 3.6 * np.array([math.cos(blick + w), math.sin(blick + w)]) for w in (-0.4, 0.4)]
+        ax.add_patch(Polygon(kegel, closed=True, facecolor=hell, edgecolor="none", alpha=0.6, zorder=1))
+        koerper = [ort + 0.2 * np.array([math.cos(blick + w), math.sin(blick + w)]) for w in (0, 2.45, -2.45)]
+        ax.add_patch(Polygon(koerper, closed=True, facecolor=farbe, edgecolor="none", zorder=5))
+        seite = -1 if ort[0] < 0 else 1
+        ax.text(ort[0] + seite * 0.3, ort[1], name, ha="right" if seite < 0 else "left", va="center", fontsize=9, color=TEXT)
+        pfeil(ax, tuple(ort + 0.3 * (blatt - ort) / np.linalg.norm(blatt - ort)), tuple(blatt - 0.12 * (blatt - ort) / np.linalg.norm(blatt - ort)), farbe, 1.4)
+    ax.plot(*zip(blatt - 0.42 * richtung, blatt + 0.42 * richtung), color=TEXT, linewidth=4, solid_capstyle="butt", zorder=6)
+    ax.text(blatt[0], blatt[1] + 0.16, "Blatt mit dem Code, Kantenlänge bekannt", ha="center", va="bottom", fontsize=9, color=TEXT)
+    ax.text(-1.75, 1.35, "Lage des Blatts\nvor Kamera 1", ha="right", va="center", fontsize=8.6, color=TEXT, linespacing=1.3)
+    ax.text(1.8, 1.5, "Lage des Blatts\nvor Kamera 2", ha="left", va="center", fontsize=8.6, color=TEXT, linespacing=1.3)
+    a, b = kameras[0][0], kameras[1][0]
+    ax.annotate("", xy=tuple(b + np.array([-0.3, -0.02])), xytext=tuple(a + np.array([0.3, 0.02])),
+                arrowprops=dict(arrowstyle="<->", color=TEXT, linewidth=1.0, linestyle=(0, (4, 3))))
+    ax.text(0, -0.32, "daraus: Lage der Kameras zueinander (Drehung R, Verschiebung t);\nden Abstand mit dem Maßband gegenprüfen", ha="center", va="top",
+            fontsize=8.6, color=TEXT, linespacing=1.3)
+    speichern(fig, "lage.svg")
+
+
+# ---- Kapitel 6: Vom Sensor zur Datei -------------------------------------------------------
+ROT, GRUEN, FARBBLAU = "#e0655a", "#58b877", "#4a86d8"          # Farbfilter in den Mosaikbildern
+HELLROT, HELLGRUEN, HELLFARBBLAU = "#f6d3cf", "#cfead8", "#cfdff5"
+
+
+def bild_kette() -> None:
+    """Die Verarbeitungskette als Kästen; die Farbe sagt, wer den Schritt im Projekt bestimmt."""
+    schritte = (
+        ("Verstärken", "analog, dann\ndigital (ISO)", HELLBLAU), ("Zusammen-\nfassen", "vier oder neun\nPixel zu einem", HELLORANGE),
+        ("Weiß-\nabgleich", "ein Faktor\nje Farbkanal", HELLBLAU), ("Farben\nergänzen", "zwei fehlende\nFarben je Pixel", HELLGRAU),
+        ("Rauschen\nmindern", "glätten", HELLORANGE), ("Aufhellen", "digital,\nnach den\nRohdaten", HELLBLAU),
+        ("Tonwert-\nkurve", "Lichtmenge\nwird Bildwert", HELLORANGE), ("Schärfen", "Kanten\nanheben", HELLORANGE),
+        ("Entzerren", "Verzeichnung\nbeheben", HELLORANGE), ("Stabili-\nsieren", "verschieben,\nbeschneiden", "white"),
+        ("Verdichten", "H.264,\nDatenrate\nwählbar", HELLBLAU),
+    )
+    fig, ax = plt.subplots(figsize=(7, 4.3))
+    leere_achse(ax, (0, 10.5), (-0.75, 5.6))
+    breite, hoehe, schritt = 1.48, 1.72, 1.66
+    oben, unten = 3.45, 1.05
+    orte = [(1.0 + i * schritt, oben) for i in range(5)] + [(0.12 + i * schritt, unten) for i in range(6)]
+    for i, ((kopf, text, farbe), (x, y)) in enumerate(zip(schritte, orte)):
+        zweizeilig = "\n" in kopf
+        ax.add_patch(FancyBboxPatch((x, y), breite, hoehe, boxstyle="round,pad=0.02,rounding_size=0.1", facecolor=farbe, edgecolor=NEBEN, linewidth=0.9,
+                                    linestyle=(0, (3, 2)) if farbe == "white" else "-"))
+        ax.text(x + breite / 2, y + hoehe - 0.13, kopf, ha="center", va="top", fontsize=8.3, color=TEXT, fontweight="bold", linespacing=1.15)
+        ax.text(x + breite / 2, y + hoehe - (0.92 if zweizeilig else 0.55), text, ha="center", va="top", fontsize=7.3, color=TEXT, linespacing=1.3)
+        if i not in (0, 5):
+            pfeil(ax, (x - (schritt - breite) + 0.02, y + hoehe / 2), (x - 0.02, y + hoehe / 2), TEXT, 1.1)
+    pfeil(ax, (0.3, oben + hoehe / 2), (0.98, oben + hoehe / 2), TEXT, 1.1)
+    ax.text(0.05, oben + hoehe / 2 + 0.16, "Sensor", ha="left", va="bottom", fontsize=8.8, color=TEXT)
+    x_ende = orte[4][0] + breite
+    ax.plot([x_ende + 0.02, x_ende + 0.3, x_ende + 0.3, 0.0, 0.0], [oben + hoehe / 2, oben + hoehe / 2, 3.1, 3.1, unten + hoehe / 2], color=TEXT, linewidth=1.1)
+    pfeil(ax, (0.0, unten + hoehe / 2), (0.1, unten + hoehe / 2), TEXT, 1.1)
+    x_ende = orte[10][0] + breite
+    pfeil(ax, (x_ende + 0.02, unten + hoehe / 2), (x_ende + 0.5, unten + hoehe / 2), TEXT, 1.1)
+    ax.text(x_ende + 0.26, unten + hoehe / 2 + 0.16, "Datei", ha="center", va="bottom", fontsize=8.8, color=TEXT)
+    for (x, y), farbe, strich, text in (((0.12, 0.3), HELLBLAU, "-", "vom Agenten gesetzt oder gesperrt"), ((5.1, 0.3), HELLORANGE, "-", "Vorgabe des Geräts, nicht festgelegt"),
+                                        ((0.12, -0.3), HELLGRAU, "-", "fest eingebaut"), ((5.1, -0.3), "white", (0, (3, 2)), "vom Agenten ausgeschaltet")):
+        ax.add_patch(Rectangle((x, y - 0.17), 0.34, 0.34, facecolor=farbe, edgecolor=NEBEN, linewidth=0.9, linestyle=strich))
+        ax.text(x + 0.48, y, text, ha="left", va="center", fontsize=8.4, color=TEXT)
+    ax.set_title("Vom Sensor zur Datei; die Reihenfolge ist von Gerät zu Gerät verschieden", loc="left", fontsize=10.5, color=TEXT)
+    speichern(fig, "kette.svg")
+
+
+def mosaik(ax, n: int, gruppe: int, schrift: bool = False) -> None:
+    """Farbfilter-Mosaik aus n × n Pixeln; `gruppe` gleichfarbige Pixel je Richtung (1 = Bayer, 2 = Quad, 3 = neun)."""
+    farben = ((ROT, GRUEN), (GRUEN, FARBBLAU))
+    namen = (("R", "G"), ("G", "B"))
+    for zl in range(n):
+        for sp in range(n):
+            i, j = (zl // gruppe) % 2, (sp // gruppe) % 2
+            ax.add_patch(Rectangle((sp, zl), 1, 1, facecolor=farben[i][j], edgecolor="white", linewidth=0.6))
+            if schrift:
+                ax.text(sp + 0.5, zl + 0.5, namen[i][j], ha="center", va="center", fontsize=8.5, color="white", fontweight="bold")
+    if gruppe > 1:
+        for k in range(0, n + 1, gruppe):
+            ax.plot([k, k], [0, n], color="white", linewidth=2.2)
+            ax.plot([0, n], [k, k], color="white", linewidth=2.2)
+    ax.set_xlim(-0.1, n + 0.1)
+    ax.set_ylim(n + 0.1, -0.1)
+    ax.set_aspect("equal")
+    ax.axis("off")
+
+
+def bild_bayer() -> None:
+    """Bayer-Muster und das einfachste Ergänzen der fehlenden Farben an einem Pixel."""
+    fig, (links, mitte, rechts) = plt.subplots(1, 3, figsize=(7, 2.75), gridspec_kw=dict(width_ratios=(1, 1, 1.25), wspace=0.16))
+    mosaik(links, 6, 1, schrift=True)
+    links.set_title("Farbfilter\nnach Bayer", loc="left", fontsize=9.2, color=TEXT)
+    werte = ((40, 84, 44), (80, 120, 86), (42, 90, 46))
+    farben = ((HELLFARBBLAU, HELLGRUEN, HELLFARBBLAU), (HELLGRUEN, HELLROT, HELLGRUEN), (HELLFARBBLAU, HELLGRUEN, HELLFARBBLAU))
+    for zl in range(3):
+        for sp in range(3):
+            mitte.add_patch(Rectangle((sp, zl), 1, 1, facecolor=farben[zl][sp], edgecolor="white", linewidth=1.5))
+            mitte.text(sp + 0.5, zl + 0.5, str(werte[zl][sp]), ha="center", va="center", fontsize=11, color=TEXT)
+    mitte.add_patch(Rectangle((1, 1), 1, 1, facecolor="none", edgecolor=TEXT, linewidth=1.6))
+    mitte.set_xlim(-0.1, 3.1)
+    mitte.set_ylim(3.1, -0.1)
+    mitte.set_aspect("equal")
+    mitte.axis("off")
+    mitte.set_title("Gemessen: rotes Pixel\nund seine Nachbarn", loc="left", fontsize=9.2, color=TEXT)
+    leere_achse(rechts, (0, 1), (0, 1))
+    g = (84 + 80 + 86 + 90) / 4
+    b = (40 + 44 + 42 + 46) / 4
+    for y, farbe, text in ((0.82, HELLROT, "Rot = 120\ngemessen"), (0.5, HELLGRUEN, f"Grün = (84 + 80 + 86 + 90)/4\n= {g:.0f}, geschätzt"),
+                           (0.18, HELLFARBBLAU, f"Blau = (40 + 44 + 42 + 46)/4\n= {b:.0f}, geschätzt")):
+        rechts.add_patch(Rectangle((0.02, y - 0.1), 0.13, 0.2, facecolor=farbe, edgecolor="none"))
+        rechts.text(0.2, y, text, ha="left", va="center", fontsize=8.8, color=TEXT, linespacing=1.3)
+    rechts.set_title("Ergänzt für die Mitte: Mittel\nder Nachbarn gleicher Farbe", loc="left", fontsize=9.2, color=TEXT)
+    speichern(fig, "bayer.svg")
+
+
+def bild_pixelgruppen() -> None:
+    """Bayer, Vierergruppen und Neunergruppen im selben Maßstab der Gruppen."""
+    fig, achsen = plt.subplots(1, 3, figsize=(7, 2.9), gridspec_kw=dict(wspace=0.1))
+    for ax, gruppe, kopf in zip(achsen, (1, 2, 3), ("Bayer:\njedes Pixel einzeln", "Vierergruppen (Pixel 10):\n48 MP werden 12 MP",
+                                                    "Neunergruppen (Xiaomi 11T):\n108 MP werden 12 MP")):
+        mosaik(ax, 12, gruppe)
+        ax.set_title(kopf, loc="left", fontsize=9.2, color=TEXT)
+    fig.text(0.125, 0.17, "Weiß umrandet: die Pixel, die zu einem zusammengefasst werden. Aus den Gruppen entsteht wieder ein Bayer-Muster,\n"
+             "nur gröber.", ha="left", va="top", fontsize=8.4, color=TEXT, linespacing=1.35)
+    speichern(fig, "pixelgruppen.svg")
+
+
+def planck(lam_nm: np.ndarray | float, kelvin: float) -> np.ndarray | float:
+    """Spektrale Strahldichte des schwarzen Strahlers über der Wellenlänge (Plancksches Gesetz), ohne Vorfaktor-Einheiten."""
+    h, c, k = 6.62607015e-34, 2.99792458e8, 1.380649e-23
+    lam = np.asarray(lam_nm, dtype=float) * 1e-9
+    return 2 * h * c**2 / lam**5 / (np.exp(h * c / (lam * k * kelvin)) - 1)
+
+
+def bild_farbtemperatur() -> None:
+    """Spektren schwarzer Strahler: warmes Licht enthält wenig Blau, kaltes viel."""
+    fig, ax = plt.subplots(figsize=(7, 3.7))
+    lam = np.linspace(400, 700, 300)
+    for x0, x1, name in ((430, 490, "Blau"), (510, 570, "Grün"), (600, 660, "Rot")):
+        ax.axvspan(x0, x1, color=HELLGRAU, zorder=0)
+        ax.text((x0 + x1) / 2, 2.36, name, ha="center", va="top", fontsize=9, color=NEBEN)
+    reihen = ((2700, ORANGE, "2700 K, LED warmweiß"), (3200, "#f9a97f", "3200 K, Studiolampe"), (5500, NEBEN, "5500 K, Tageslicht am Mittag"),
+              (6500, BLAU, "6500 K, bedeckter Himmel"))
+    for kelvin, farbe, name in reihen:
+        ax.plot(lam, planck(lam, kelvin) / planck(540, kelvin), color=farbe, label=name)
+    ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda wert, _: de(wert)))
+    ax.set_xlim(400, 700)
+    ax.set_ylim(0, 2.45)
+    ax.set_xlabel("Wellenlänge (nm)")
+    ax.set_ylabel("Strahlung, bezogen auf 540 nm (Grün)")
+    ax.legend(loc="upper left", bbox_to_anchor=(0.0, 0.88), fontsize=8.8)
+    ax.set_title("Schwarzer Strahler: Je niedriger die Farbtemperatur, desto weniger Blau", loc="left", fontsize=10.5, color=TEXT)
+    speichern(fig, "farbtemperatur.svg")
+    print("\nKapitel 6: schwarzer Strahler, Strahlung bei 460 nm (Blau) und 630 nm (Rot), bezogen auf 540 nm (Grün)")
+    for kelvin, *_ in reihen:
+        blau, rot = (float(planck(x, kelvin) / planck(540, kelvin)) for x in (460, 630))
+        zeile(f"{kelvin} K", "Blau", de(blau, 2), "Rot", de(rot, 2), "Rot/Blau", de(rot / blau, 1),
+              "Faktoren für Weiß (Grün = 1): Rot", de(1 / rot, 2), "Blau", de(1 / blau, 2))
+
+
+def rec709(linear: float) -> float:
+    """Kodierung nach ITU-R BT.709 (Kapitel 6, Quelle dort)."""
+    return 4.5 * linear if linear < 0.018 else 1.099 * linear**0.45 - 0.099
+
+
+def bild_tonwertkurve() -> None:
+    """Tonwertkurve: links Bildwert über Lichtmenge, rechts wie viele der 256 Stufen auf jede Blendenstufe entfallen."""
+    fig, (links, rechts) = plt.subplots(1, 2, figsize=(7, 3.6), gridspec_kw=dict(wspace=0.32))
+    x = np.linspace(0, 1, 400)
+    links.plot(x, 255 * x, color=NEBEN, linewidth=1.2, linestyle=(0, (4, 3)), label="linear (wie der Sensor)")
+    links.plot(x, [255 * srgb(v) for v in x], color=BLAU, label="sRGB (Foto)")
+    links.plot(x, [255 * rec709(v) for v in x], color=ORANGE, linewidth=1.4, label="Rec. 709 (Video)")
+    grau = 255 * srgb(0.18)
+    links.plot([0.18, 0.18, 0], [0, grau, grau], color=NEBEN, linewidth=0.8)
+    links.plot([0.18], [grau], "o", color=BLAU, markersize=7, markeredgecolor="white", markeredgewidth=1.5, zorder=5)
+    links.annotate(f"Mittelgrau: 18 % Licht\nwird Wert {grau:.0f}", (0.18, grau), textcoords="offset points", xytext=(14, -30), fontsize=8.6, color=TEXT, linespacing=1.3)
+    links.set_xlim(0, 1)
+    links.set_ylim(0, 260)
+    links.set_xticks([0, 0.18, 0.5, 1.0])
+    links.set_xticklabels(["0", "0,18", "0,5", "1"])
+    links.set_yticks([0, 64, 128, 192, 255])
+    links.set_xlabel("Lichtmenge, bezogen auf Weiß")
+    links.set_ylabel("Wert in der Datei (8 Bit)")
+    links.legend(loc="lower right", fontsize=8.4)
+    links.set_title("Die Kurve hebt die dunklen Töne", loc="left", fontsize=9.8, color=TEXT)
+    stufen = np.arange(1, 9)
+    linear = [255 * (2.0 ** -(k - 1) - 2.0 ** -k) for k in stufen]
+    kodiert = [255 * (srgb(2.0 ** -(k - 1)) - srgb(2.0 ** -k)) for k in stufen]
+    rechts.bar(stufen - 0.2, linear, width=0.38, color="#b5b5b5", label="linear")
+    rechts.bar(stufen + 0.2, kodiert, width=0.38, color=BLAU, label="sRGB")
+    for k, wert in zip(stufen, kodiert):
+        rechts.text(k + 0.2, wert + 2, f"{wert:.0f}", ha="center", va="bottom", fontsize=7.8, color=TEXT)
+    rechts.set_xticks(stufen)
+    rechts.set_xticklabels([f"{k}." for k in stufen])
+    rechts.grid(axis="x", visible=False)
+    rechts.set_xlabel("Blendenstufe unter Weiß (jede halb so hell)")
+    rechts.set_ylabel("Zahl der Werte in dieser Stufe")
+    rechts.legend(loc="upper right", fontsize=8.4)
+    rechts.set_title("Wie die 256 Werte verteilt sind", loc="left", fontsize=9.8, color=TEXT)
+    speichern(fig, "tonwertkurve.svg")
+    print("Kapitel 6: sRGB, Werte (8 Bit) je Blendenstufe unter Weiß; linear zum Vergleich")
+    zeile("Stufe", *stufen)
+    zeile("sRGB", *(de(v, 0) for v in kodiert))
+    zeile("linear", *(de(v, 0) for v in linear))
+    zeile("Mittelgrau 18 %:", de(grau, 1), "; 9 %:", de(255 * srgb(0.09), 1), "; 36 %:", de(255 * srgb(0.36), 1),
+          "; Rec. 709 für 18 %:", de(255 * rec709(0.18), 1))
+
+
+def glaetten(werte: np.ndarray, sigma: float) -> np.ndarray:
+    halb = int(math.ceil(4 * sigma))
+    kern = np.exp(-0.5 * (np.arange(-halb, halb + 1) / sigma) ** 2)
+    return np.convolve(np.pad(werte, halb, mode="edge"), kern / kern.sum(), mode="valid")
+
+
+def bild_schaerfen() -> None:
+    """Rauschminderung und Schärfung an einer Kante, als Helligkeitsverlauf längs einer Bildzeile."""
+    zufall = np.random.default_rng(5)
+    x = np.arange(120)
+    kante = glaetten(np.where(x < 60, 0.3, 0.7), 1.2)
+    roh = kante + zufall.normal(0, 0.035, x.size)
+    glatt = glaetten(roh, 2.5)
+    scharf = glatt + 1.5 * (glatt - glaetten(glatt, 3.0))
+    fig, achsen = plt.subplots(1, 3, figsize=(7, 2.75), sharey=True, gridspec_kw=dict(wspace=0.08))
+    for ax, werte, kopf in zip(achsen, (roh, glatt, scharf), ("vom Sensor:\nKante mit Rauschen", "Rauschen gemindert:\nruhiger, Kante weicher",
+                                                             "danach geschärft:\nKante steiler, mit Saum")):
+        ax.plot(x, kante, color=NEBEN, linewidth=1.0, linestyle=(0, (4, 3)))
+        ax.plot(x, werte, color=BLAU, linewidth=1.5)
+        ax.set_xlim(0, 119)
+        ax.set_ylim(0.15, 0.85)
+        ax.set_xticks([0, 60, 119])
+        ax.set_xticklabels(["0", "60", "120"])
+        ax.set_yticks([0.3, 0.7])
+        ax.set_yticklabels(["dunkel", "hell"])
+        ax.set_title(kopf, loc="left", fontsize=9.2, color=TEXT)
+    achsen[1].set_xlabel("Ort längs einer Bildzeile (Pixel); gestrichelt: die wahre Kante")
+    achsen[2].annotate("Überschwinger:\nheller Saum", (64, float(scharf[62:70].max())), textcoords="offset points", xytext=(8, -46), fontsize=8.2,
+                       color=TEXT, linespacing=1.3, arrowprops=dict(arrowstyle="-", color=NEBEN, linewidth=0.8))
+    speichern(fig, "schaerfen.svg")
+    flach = slice(5, 45)
+    print("Kapitel 6: Kante mit Rauschen (gewürfelt): Schwankung in der Fläche roh", de(float(roh[flach].std()), 3), "geglättet",
+          de(float(glatt[flach].std()), 3), "geschärft", de(float(scharf[flach].std()), 3), "; Überschwinger", de(float(scharf.max() - 0.7), 3))
+
+
+def bild_stapeln() -> None:
+    """Mehrere Aufnahmen mitteln: Das Rauschen sinkt mit der Wurzel der Zahl, solange sich nichts bewegt."""
+    n, mittel = 96, 25
+    zufall = np.random.default_rng(2)
+    fig, achsen = plt.subplots(1, 4, figsize=(7, 2.25))
+    faelle = ((1, False, "1 Aufnahme:\nRauschabstand 5"), (4, False, "4 gemittelt:\nRauschabstand 10"), (16, False, "16 gemittelt:\nRauschabstand 20"),
+              (16, True, "16 gemittelt, der Kreis\nwandert: verwischt"))
+    for ax, (zahl, bewegt, kopf) in zip(achsen, faelle):
+        summe = np.zeros((n, n))
+        for k in range(zahl):
+            summe += zufall.poisson(testmotiv(n, 26.0 + (k * 1.2 if bewegt else 0.0)) * mittel)
+        ax.imshow(summe / (zahl * mittel), cmap="gray", vmin=0, vmax=1.7, interpolation="nearest")
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.grid(False)
+        for rand in ax.spines.values():
+            rand.set_visible(False)
+        ax.set_title(kopf, fontsize=8.3, color=TEXT, linespacing=1.3)
+    fig.suptitle(f"Jede Aufnahme mit {mittel} Elektronen je Pixel in den hellen Flächen, nur Photonenrauschen", x=0.02, ha="left", fontsize=10, color=TEXT)
+    fig.subplots_adjust(wspace=0.12, top=0.74)
+    speichern(fig, "stapeln.svg")
+
+
+def bild_verdichtung() -> None:
+    """Zwei Sparwege der Videoverdichtung: Farbe gröber abtasten, und nur Unterschiede zum Vorbild speichern."""
+    fig, (links, rechts) = plt.subplots(1, 2, figsize=(7, 3.1), gridspec_kw=dict(width_ratios=(1, 1.75), wspace=0.2))
+    leere_achse(links, (-0.3, 4.3), (5.75, -0.3), gleich=True)
+    for zl in range(4):
+        for sp in range(4):
+            links.add_patch(Rectangle((sp, zl), 1, 1, facecolor=HELLGRAU, edgecolor="white", linewidth=1.4))
+            links.plot([sp + 0.5], [zl + 0.5], "o", color=TEXT, markersize=4.5)
+    for zl in (1, 3):
+        for sp in (1, 3):
+            links.plot([sp - 0.12], [zl], "s", color=FARBBLAU, markersize=7.5)
+            links.plot([sp + 0.12], [zl], "s", color=ROT, markersize=7.5)
+    for k in (0, 2, 4):
+        links.plot([k, k], [0, 4], color=NEBEN, linewidth=1.0)
+        links.plot([0, 4], [k, k], color=NEBEN, linewidth=1.0)
+    links.plot([0.2], [4.55], "o", color=TEXT, markersize=4.5)
+    links.text(0.45, 4.55, "Helligkeit: je Pixel ein Wert", ha="left", va="center", fontsize=8.2, color=TEXT)
+    links.plot([0.08], [5.2], "s", color=FARBBLAU, markersize=7.5)
+    links.plot([0.32], [5.2], "s", color=ROT, markersize=7.5)
+    links.text(0.57, 5.2, "Farbe: zwei Werte je vier Pixel", ha="left", va="center", fontsize=8.2, color=TEXT)
+    links.set_title("4:2:0: Farbe gröber", loc="left", fontsize=9.6, color=TEXT)
+    leere_achse(rechts, (-0.3, 9.6), (-2.7, 3.3))
+    arten = "IPPPPPPI"
+    groesse = {"I": 1.0, "P": 0.22}
+    for k, art in enumerate(arten):
+        x = 0.1 + k * 1.15
+        rechts.add_patch(Rectangle((x, 1.2), 0.9, 1.3, facecolor=HELLBLAU if art == "I" else "white", edgecolor=BLAU if art == "I" else NEBEN, linewidth=1.2))
+        rechts.text(x + 0.45, 1.85, art, ha="center", va="center", fontsize=11, color=TEXT, fontweight="bold")
+        rechts.add_patch(Rectangle((x + 0.15, -1.55), 0.6, 1.6 * groesse[art], facecolor=BLAU if art == "I" else "#9a9a9a", edgecolor="none"))
+        if art == "P":
+            rechts.annotate("", xy=(x - 0.23, 2.62), xytext=(x + 0.4, 2.62), arrowprops=dict(arrowstyle="-|>", color=TEXT, linewidth=0.9,
+                                                                                         connectionstyle="arc3,rad=0.55", shrinkA=0, shrinkB=0))
+    rechts.text(0.1, 0.95, "Bilder in der Reihenfolge der Aufnahme; Pfeil: wird aus diesem Bild vorhergesagt", ha="left", va="top", fontsize=8.2, color=TEXT)
+    rechts.text(0.1, -1.75, "Datenmenge je Bild (Schema): I-Bilder stehen für sich und sind groß,\nP-Bilder speichern nur, was die Vorhersage nicht trifft",
+                ha="left", va="top", fontsize=8.2, color=TEXT, linespacing=1.3)
+    rechts.set_title("Vorhersage aus dem vorigen Bild", loc="left", fontsize=9.6, color=TEXT)
+    speichern(fig, "verdichtung.svg")
+    print("Kapitel 6: Rohdatenmenge 1080p30 bei 4:2:0 und 8 Bit:", de(1920 * 1080 * 30 * 12 / 1e6, 0), "Mbit/s;", de(1920 * 1080 * 30 / 1e6, 1),
+          "Millionen Pixel je Sekunde")
+
+
+# ---- Kapitel 7: Handy gegen Kamera ---------------------------------------------------------
+def tele_oeffnung_mm() -> float:
+    """Öffnung des Tele am Pixel 10 aus Diagonale 5,68 mm, 104 mm Kleinbild und f/3,1 (Kapitel 2)."""
+    return 104.0 / (KB_DIAGONALE / 5.68) / 3.1
+
+
+def bild_oeffnungen() -> None:
+    """Die Öffnungen der Objektive im selben Maßstab: Darin steckt der Unterschied zwischen Handy und Kamera."""
+    reihen = (("Pixel 10\nHauptkamera", GERAETE["Pixel 10"]["pupille_mm"], BLAU), ("Xiaomi 11T\nHauptkamera", GERAETE["Xiaomi 11T"]["pupille_mm"], BLAU),
+              ("Pixel 10\nTele", tele_oeffnung_mm(), BLAU), ("Kleinbild\n28 mm, f/2", 28 / 2.0, ORANGE), ("Kleinbild\n100 mm, f/2,8", 100 / 2.8, ORANGE))
+    fig, ax = plt.subplots(figsize=(7, 3.6))
+    x = 0.0
+    bezug = reihen[0][1]
+    for name, d, farbe in reihen:
+        mitte = x + max(d, 15) / 2
+        ax.add_patch(Circle((mitte, d / 2), d / 2, facecolor=farbe, edgecolor="none", alpha=0.85))
+        ax.text(mitte, -2.5, f"{name}\n{de(d)} mm", ha="center", va="top", fontsize=8.6, color=TEXT, linespacing=1.3)
+        ax.text(mitte, -15.5, "Fläche 1" if d == bezug else f"Fläche × {de((d / bezug) ** 2, 0 if d > 2 * bezug else 1)}", ha="center", va="top", fontsize=8.6, color=NEBEN)
+        x += max(d, 15) + 4.5
+    ax.plot([0, x - 4.5], [0, 0], color=NEBEN, linewidth=0.8)
+    leere_achse(ax, (-2, x - 2), (-19, 38), gleich=True)
+    ax.set_title("Öffnungen im selben Maßstab; die Fläche bezogen auf die Hauptkamera des Pixel 10", loc="left", fontsize=10, color=TEXT)
+    speichern(fig, "oeffnungen.svg")
+    print("\nKapitel 7: Öffnungen (mm) und Flächen bezogen auf das Pixel 10")
+    for name, d, _ in reihen:
+        zeile(name.replace("\n", " "), de(d, 2), "mm; Fläche ×", de((d / bezug) ** 2, 1))
+    zeile("100 mm f/2,8 gegen Pixel-Tele: Fläche ×", de((100 / 2.8 / tele_oeffnung_mm()) ** 2, 0))
+
+
+def bild_helles_licht() -> None:
+    """Ohne Blende bleibt bei viel Licht nur die kurze Zeit: Belichtungszeit über der Beleuchtungsstärke, mit und ohne Graufilter."""
+    blende = GERAETE["Pixel 10"]["blende"]
+    fig, ax = plt.subplots(figsize=(7, 4.0))
+    lux = np.logspace(math.log10(200), math.log10(150000), 100)
+    for stufen, farbe, name in ((0, BLAU, "ohne Filter"), (4, BLAU_STUFEN[1], "Graufilter, 4 Blendenstufen (ND16)"), (7, BLAU_STUFEN[0], "Graufilter, 7 Blendenstufen (ND128)")):
+        ax.plot(lux, 1000 * MESSKONSTANTE_C * blende**2 / (lux * 50) * 2**stufen, color=farbe, label=name)
+    ax.axhspan(1000 / 60, 1000 / 48, color=HELLORANGE, zorder=0)
+    ax.text(1300, 18.6, "halbe Bilddauer (24 bis 30 Bilder/s)", ha="left", va="center", fontsize=8.6, color=TEXT)
+    for x, name in ((500, "Büro"), (1000, "bedeckter\nTag"), (10000, "Tageslicht\nohne Sonne"), (100000, "Sonne")):
+        ax.axvline(x, color=NEBEN, linewidth=0.8, linestyle=(0, (4, 3)))
+        ax.text(x * 1.08, 0.058, name, ha="left", va="bottom", fontsize=8.4, color=NEBEN, linespacing=1.25)
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ax.set_xlim(200, 150000)
+    ax.set_ylim(0.05, 4000)
+    ax.set_xticks([200, 500, 1000, 10000, 100000])
+    ax.set_xticklabels(["200", "500", "1000", "10 000", "100 000"])
+    ax.set_yticks([0.1, 1, 10, 100, 1000])
+    ax.set_yticklabels(["0,1", "1", "10", "100", "1000"])
+    ax.minorticks_off()
+    ax.set_xlabel("Beleuchtungsstärke am Motiv (lx)")
+    ax.set_ylabel("Belichtungszeit für richtige Helligkeit (ms)")
+    ax.legend(loc="upper right", fontsize=8.6)
+    ax.set_title("Pixel 10, f/1,7 fest, ISO 50 angenommen: Draußen wird die Zeit sehr kurz", loc="left", fontsize=10.5, color=TEXT)
+    speichern(fig, "helles_licht.svg")
+
+
 # ---- Kapitel 8: Licht ----------------------------------------------------------------------
 def rechnung_licht_setzen() -> None:
     print("\nKapitel 8: nötige Beleuchtungsstärke E = C·N²/(S·t)")
@@ -1163,6 +1950,258 @@ def rechnung_licht_setzen() -> None:
     for e in (150, 500, 1000):
         for a in (6, 12, 20):
             zeile(f"{e} lx auf {a} m²", e * a, "lm;", e * a * 2, "lm")
+
+
+def bild_lichtskala() -> None:
+    """Beleuchtungsstärken auf einer logarithmischen Achse, mit dem Ziel für den Aufnahmeort."""
+    orte = ((50, "Wohnzimmer-\nlampen", -1), (200, "Pausenraum,\nTrainingshalle", 1), (500, "Büro-\narbeitsplatz", -1), (1000, "bedeckter\nTag", 1),
+            (10000, "Tageslicht\nohne Sonne,\nab 10 000", -1), (100000, "direkte Sonne,\nbis 100 000", 1))
+    fig, ax = plt.subplots(figsize=(7, 2.9))
+    ax.axvspan(300, 500, color=HELLBLAU, zorder=0)
+    ax.text(math.sqrt(300 * 500), 1.72, "Ziel für den\nAufnahmeort", ha="center", va="top", fontsize=8.6, color=TEXT, linespacing=1.25)
+    ax.plot([20, 200000], [0, 0], color=NEBEN, linewidth=1.0, zorder=1)
+    for lux, name, seite in orte:
+        ax.plot([lux, lux], [0, 0.32 * seite], color=NEBEN, linewidth=0.8, zorder=1)
+        ax.plot([lux], [0], "o", color=BLAU, markersize=8, markeredgecolor="white", markeredgewidth=1.5, zorder=3)
+        ax.text(lux, 0.38 * seite, name, ha="center", va="bottom" if seite > 0 else "top", fontsize=8.6, color=TEXT, linespacing=1.25)
+    ax.set_xscale("log")
+    ax.set_xlim(20, 200000)
+    ax.set_ylim(-1.45, 1.8)
+    ax.set_yticks([])
+    ax.grid(False)
+    ax.spines["left"].set_visible(False)
+    ax.set_xticks([100, 1000, 10000, 100000])
+    ax.set_xticklabels(["100", "1000", "10 000", "100 000"])
+    ax.minorticks_off()
+    ax.set_xlabel("Beleuchtungsstärke (lx); jeder Teilstrich ist das Zehnfache")
+    speichern(fig, "lichtskala.svg")
+
+
+def bild_halbschatten() -> None:
+    """Halbschatten hinter einer Kante: klein bei kleiner Lichtquelle, breit bei großer."""
+    fig, achsen = plt.subplots(2, 1, figsize=(7, 4.9), gridspec_kw=dict(hspace=0.3))
+    d, a = 3.0, 1.3
+    for nr, (ax, gross, kopf) in enumerate(zip(achsen, (0.16, 1.3), ("Kleine Lichtquelle: schmaler Halbschatten, harte Schattenkante",
+                                                                      "Große Lichtquelle im selben Abstand: breiter Halbschatten, weicher Übergang"))):
+        leere_achse(ax, (-4.0, 3.3), (-1.22, 0.95), gleich=True)
+        w = gross * a / d
+        ax.add_patch(Polygon([(-d, -gross / 2), (0, 0), (-d, gross / 2)], closed=True, facecolor=HELLORANGE, edgecolor="none", zorder=1))
+        ax.add_patch(Polygon([(0, 0), (a, w / 2), (a, -w / 2)], closed=True, facecolor=HELLORANGE, edgecolor="none", zorder=1))
+        ax.plot([-d, a], [gross / 2, -w / 2], color=ORANGE, linewidth=1.1, zorder=2)
+        ax.plot([-d, a], [-gross / 2, w / 2], color=ORANGE, linewidth=1.1, zorder=2)
+        ax.plot([-d, -d], [-gross / 2, gross / 2], color=ORANGE, linewidth=5, solid_capstyle="butt", zorder=4)
+        ax.add_patch(Rectangle((-0.05, -0.95), 0.1, 0.95, facecolor=TEXT, edgecolor="none", zorder=5))
+        ax.plot([a, a], [w / 2, 0.9], color="#d9d9d9", linewidth=5, solid_capstyle="butt", zorder=3)
+        ax.plot([a, a], [-w / 2, w / 2], color="#8a8a8a", linewidth=5, solid_capstyle="butt", zorder=3)
+        ax.plot([a, a], [-0.95, -w / 2], color=TEXT, linewidth=5, solid_capstyle="butt", zorder=3)
+        ax.text(a + 0.15, 0.62, "Licht", ha="left", va="center", fontsize=8.6, color=TEXT)
+        ax.text(a + 0.15, 0.0, "Halbschatten,\nBreite w", ha="left", va="center", fontsize=8.6, color=TEXT, linespacing=1.3)
+        ax.text(a + 0.15, -0.72, "Kernschatten", ha="left", va="center", fontsize=8.6, color=TEXT)
+        ax.text(-d - 0.15, 0, "Lichtquelle,\nDurchmesser D", ha="right", va="center", fontsize=8.6, color=TEXT, linespacing=1.3)
+        if nr == 0:
+            ax.text(0.12, -0.5, "Kante", ha="left", va="center", fontsize=8.6, color=TEXT)
+            ax.text(a, -1.0, "Wand", ha="center", va="top", fontsize=8.6, color=TEXT)
+            mass(ax, (-d, -0.72), (0, -0.72), "Abstand d", versatz=(0, -3), va="top")
+            mass(ax, (0.05, -0.92), (a, -0.92), "a", versatz=(0, 2), va="bottom")
+        ax.set_title(kopf, loc="left", fontsize=9.6, color=TEXT)
+    speichern(fig, "halbschatten.svg")
+    print("Kapitel 8: Halbschatten w = D·a/d")
+    for name, gross, ab, hinten in (("Lampe 6 cm in 2 m, Wand 0,5 m hinter der Kante", 0.06, 2.0, 0.5), ("angestrahlte Decke 2 m in 2 m, Wand 0,5 m", 2.0, 2.0, 0.5),
+                                    ("Sonne (D/d = 1/107), Boden 1 m unter der Hand", 1 / 107, 1.0, 1.0), ("Fenster 1,2 m in 1,5 m, Nase 3 cm über der Wange", 1.2, 1.5, 0.03)):
+        zeile(name, de(100 * gross * hinten / ab, 1), "cm")
+
+
+def bild_abstand_licht() -> None:
+    """Abfall der Beleuchtungsstärke mit dem Abstand: Punktquelle gegen leuchtende Fläche."""
+    fig, ax = plt.subplots(figsize=(7, 3.8))
+    d = np.linspace(0.5, 5, 300)
+    reihen = ((0.0, ORANGE, "kleine Lampe (Punktquelle): 1/d²"), (1.0, BLAU, "leuchtende Fläche, 2 m Durchmesser"), (2.0, BLAU_STUFEN[3], "leuchtende Fläche, 4 m Durchmesser"))
+    for radius, farbe, name in reihen:
+        ax.plot(d, (radius**2 + 4) / (radius**2 + d**2), color=farbe, label=name)
+    ax.axvline(2, color=NEBEN, linewidth=0.8, linestyle=(0, (4, 3)))
+    ax.text(2.06, 2.6, "Person in 2 m: hier ist\ndie Belichtung gesperrt", ha="left", va="top", fontsize=8.6, color=TEXT, linespacing=1.3)
+    ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda wert, _: de(wert)))
+    ax.set_xlim(0.5, 5)
+    ax.set_ylim(0, 3.5)
+    ax.set_xlabel("Abstand von der Lichtquelle (m)")
+    ax.set_ylabel("Beleuchtungsstärke, bezogen auf 2 m")
+    ax.legend(loc="upper right", fontsize=8.6)
+    ax.set_title("Je größer die Quelle, desto weniger ändert ein Schritt die Helligkeit", loc="left", fontsize=10.5, color=TEXT)
+    speichern(fig, "abstand_licht.svg")
+    print("Kapitel 8: Beleuchtungsstärke bezogen auf 2 m; Fläche auf der Achse: E ~ R²/(R² + d²)")
+    zeile("Quelle", *(f"{de(x)} m" for x in (1.0, 1.5, 2.0, 3.0, 4.0)), "von 1,5 auf 3 m in Blendenstufen")
+    for radius, _, name in reihen:
+        werte = [(radius**2 + 4) / (radius**2 + x**2) for x in (1.0, 1.5, 2.0, 3.0, 4.0)]
+        zeile(name, *(de(w, 2) for w in werte), de(math.log2(werte[1] / werte[3]), 1))
+
+
+def figur(ax, x: float, farbe: str = TEXT) -> None:
+    """Strichfigur von 1,7 m Höhe, in Metern."""
+    ax.add_patch(Circle((x, 1.58), 0.12, facecolor=farbe, edgecolor="none", zorder=6))
+    ax.plot([x, x], [1.46, 0.85], color=farbe, linewidth=2.4, zorder=6)
+    ax.plot([x - 0.22, x, x + 0.22], [1.05, 1.35, 1.05], color=farbe, linewidth=2.0, zorder=6)
+    ax.plot([x - 0.16, x, x + 0.16], [0.0, 0.85, 0.0], color=farbe, linewidth=2.0, zorder=6)
+
+
+def bild_licht_aufbau() -> None:
+    """Seitenansicht des Raums: Lampe direkt auf die Person gegen Strahler an die Decke."""
+    fig, achsen = plt.subplots(1, 2, figsize=(7, 3.0), gridspec_kw=dict(wspace=0.06))
+    breite, hoehe, person = 4.6, 2.5, 3.0
+    for nr, ax in enumerate(achsen):
+        leere_achse(ax, (-0.25, breite + 0.25), (-0.55, hoehe + 0.5), gleich=True)
+        ax.add_patch(Rectangle((0, 0), breite, hoehe, facecolor="white", edgecolor=TEXT, linewidth=1.4))
+        figur(ax, person)
+        ax.add_patch(Rectangle((0.12, 1.12), 0.22, 0.13, facecolor=NEBEN, edgecolor="none", zorder=6))
+        ax.plot([0.23, 0.23], [0, 1.12], color=NEBEN, linewidth=1.0, zorder=5)
+        ax.text(0.23, -0.08, "Kamera", ha="center", va="top", fontsize=8.2, color=TEXT)
+        if nr == 0:
+            lampe = (1.0, 1.9)
+            ax.plot([lampe[0], lampe[0]], [0, lampe[1]], color=NEBEN, linewidth=1.0)
+            ax.plot(*lampe, "o", color=ORANGE, markersize=9, zorder=7)
+            for ziel in ((person, 1.7), (person, 0.9), (person, 0.1)):
+                ax.plot([lampe[0], ziel[0]], [lampe[1], ziel[1]], color=ORANGE, linewidth=1.0, zorder=3)
+            oben = lampe[1] + (1.7 - lampe[1]) * (breite - lampe[0]) / (person - lampe[0])
+            ax.add_patch(Polygon([(person, 1.7), (breite, oben), (breite, 0), (person, 0)], closed=True, facecolor="#cfcfcf", edgecolor="none", zorder=1))
+            ax.text(3.82, 0.75, "harter\nSchatten", ha="center", va="center", fontsize=8.2, color=TEXT, linespacing=1.25)
+            ax.text(lampe[0] + 0.12, lampe[1] + 0.12, "Lampe", ha="left", va="bottom", fontsize=8.2, color=TEXT)
+            ax.set_title("Lampe direkt: kleine Quelle, nah", loc="left", fontsize=9.6, color=TEXT)
+        else:
+            strahler = (0.9, 1.3)
+            ax.plot([strahler[0], strahler[0]], [0, strahler[1]], color=NEBEN, linewidth=1.0)
+            ax.plot(*strahler, "o", color=ORANGE, markersize=9, zorder=7)
+            ax.add_patch(Polygon([strahler, (0.5, hoehe), (2.5, hoehe)], closed=True, facecolor=HELLORANGE, edgecolor="none", zorder=1))
+            ax.plot([0.5, 2.5], [hoehe, hoehe], color=ORANGE, linewidth=5, solid_capstyle="butt", zorder=5)
+            for x in (0.6, 1.2, 1.8, 2.4):
+                for ziel in (1.6, 0.6):
+                    ax.plot([x, person], [hoehe, ziel], color=ORANGE, linewidth=0.7, alpha=0.8, zorder=3)
+            ax.text(1.5, hoehe + 0.12, "angestrahlte Decke: 2 m breite Quelle", ha="center", va="bottom", fontsize=8.2, color=TEXT)
+            ax.text(strahler[0] + 0.12, strahler[1] - 0.1, "Strahler", ha="left", va="top", fontsize=8.2, color=TEXT)
+            ax.plot([person + 0.05, person + 0.8], [0.03, 0.03], color="#cfcfcf", linewidth=4, solid_capstyle="round", zorder=2)
+            ax.text(3.9, 0.22, "weicher\nSchatten", ha="center", va="bottom", fontsize=8.2, color=TEXT, linespacing=1.25)
+            ax.set_title("Strahler an die Decke: große Quelle", loc="left", fontsize=9.6, color=TEXT)
+    speichern(fig, "licht_aufbau.svg")
+
+
+# ---- Kapitel 9: Praxis ---------------------------------------------------------------------
+def bild_bildaufbau() -> None:
+    """Zwei Bildaufbauten desselben Motivs: mittig mit schiefem Horizont, und nach der Drittelregel."""
+    fig, achsen = plt.subplots(1, 2, figsize=(7, 2.75), gridspec_kw=dict(wspace=0.08))
+    for nr, ax in enumerate(achsen):
+        leere_achse(ax, (0, 4), (0, 3), gleich=True)
+        schief = 0.14 if nr == 0 else 0.0
+        horizont = 1.5 if nr == 0 else 1.0
+        ax.add_patch(Rectangle((0, 0), 4, 3, facecolor=HELLBLAU, edgecolor="none", zorder=0))
+        ax.add_patch(Polygon([(0, 0), (4, 0), (4, horizont + schief), (0, horizont - schief)], closed=True, facecolor="#d9d9d9", edgecolor="none", zorder=1))
+        x = 2.0 if nr == 0 else 4 / 3
+        kopf = 1.72 if nr == 0 else 2.0
+        ax.add_patch(Circle((x, kopf), 0.24, facecolor=TEXT, edgecolor="none", zorder=4))
+        ax.add_patch(Polygon([(x - 0.5, 0), (x - 0.42, kopf - 0.62), (x - 0.18, kopf - 0.32), (x + 0.18, kopf - 0.32), (x + 0.42, kopf - 0.62), (x + 0.5, 0)],
+                             closed=True, facecolor=TEXT, edgecolor="none", zorder=4))
+        if nr == 1:
+            for k in (1, 2):
+                ax.plot([4 * k / 3, 4 * k / 3], [0, 3], color="white", linewidth=1.1, linestyle=(0, (4, 3)), zorder=5)
+                ax.plot([0, 4], [k, k], color="white", linewidth=1.1, linestyle=(0, (4, 3)), zorder=5)
+        ax.add_patch(Rectangle((0, 0), 4, 3, facecolor="none", edgecolor=NEBEN, linewidth=1.0, zorder=7, clip_on=False))
+        ax.set_title(("Motiv in der Mitte, Horizont schief\nund quer durch die Bildmitte", "Motiv und Horizont auf den Drittellinien,\nHorizont gerade")[nr],
+                     loc="left", fontsize=9.4, color=TEXT)
+    speichern(fig, "bildaufbau.svg")
+
+
+def bild_erklaervideo_aufbau() -> None:
+    """Draufsicht auf einen Aufbau für ein Erklärvideo mit Fensterlicht."""
+    fig, ax = plt.subplots(figsize=(7, 3.9))
+    leere_achse(ax, (-1.9, 6.0), (-0.3, 4.15), gleich=True)
+    ax.add_patch(Rectangle((0, 0), 5.2, 3.6, facecolor="white", edgecolor=TEXT, linewidth=1.4))
+    person, kamera = np.array([1.7, 2.5]), np.array([1.7, 0.6])
+    ax.plot([0, 0], [0.2, 1.4], color=BLAU, linewidth=6, solid_capstyle="butt", zorder=5)
+    ax.text(-0.15, 0.8, "Fenster ohne\ndirekte Sonne:\nHauptlicht", ha="right", va="center", fontsize=8.6, color=TEXT, linespacing=1.3)
+    ax.add_patch(Polygon([(0, 0.2), (0, 1.4), tuple(person + (0.2, 0.2)), tuple(person + (-0.2, -0.3))], closed=True, facecolor=HELLBLAU, edgecolor="none", zorder=1))
+    ax.add_patch(Circle(tuple(person), 0.2, facecolor=TEXT, edgecolor="none", zorder=6))
+    ax.add_patch(Polygon([tuple(person + (-0.08, -0.18)), tuple(person + (0.08, -0.18)), tuple(person + (0, -0.32))], closed=True, facecolor=TEXT, edgecolor="none", zorder=6))
+    ax.text(person[0] + 0.3, person[1] + 0.12, "Person", ha="left", va="bottom", fontsize=8.6, color=TEXT)
+    ax.add_patch(Rectangle((kamera[0] - 0.16, kamera[1] - 0.1), 0.32, 0.2, facecolor=NEBEN, edgecolor="none", zorder=6))
+    ax.add_patch(Polygon([tuple(kamera + (-0.07, 0.1)), tuple(kamera + (0.07, 0.1)), tuple(kamera + (0.11, 0.24)), tuple(kamera + (-0.11, 0.24))], closed=True,
+                         facecolor=NEBEN, edgecolor="none", zorder=6))
+    ax.text(kamera[0] + 0.3, kamera[1], "Kamera auf Stativ,\n1,5 m und mehr entfernt", ha="left", va="center", fontsize=8.6, color=TEXT, linespacing=1.3)
+    ax.plot([kamera[0], person[0]], [kamera[1] + 0.26, person[1] - 0.34], color=NEBEN, linewidth=0.8, linestyle=(0, (4, 3)), zorder=2)
+    fenster_mitte = np.array([0.0, 0.8])
+    ax.plot([fenster_mitte[0], person[0] - 0.22], [fenster_mitte[1], person[1] - 0.08], color=BLAU, linewidth=1.0, zorder=2)
+    winkel_licht = math.degrees(math.atan2(fenster_mitte[1] - person[1], fenster_mitte[0] - person[0]))
+    ax.add_patch(Arc(tuple(person), 1.5, 1.5, theta1=winkel_licht, theta2=270, color=TEXT, linewidth=0.9, zorder=3))
+    ax.text(person[0] - 0.36, person[1] - 0.95, f"rund {abs(270 - (winkel_licht % 360)):.0f}°", ha="center", va="top", fontsize=8.6, color=TEXT)
+    ax.plot([4.25, 4.45], [1.75, 3.15], color="#9a9a9a", linewidth=6, solid_capstyle="butt", zorder=5)
+    ax.text(4.05, 1.55, "helle Fläche (Wand,\nKarton) hellt die\nSchattenseite auf", ha="center", va="top", fontsize=8.6, color=TEXT, linespacing=1.3)
+    ax.text(2.6, 3.7, "Hintergrund: ruhig, mit Abstand zur Person, kein Fenster", ha="center", va="bottom", fontsize=8.6, color=TEXT)
+    ax.plot([person[0] + 0.12], [person[1] - 0.42], "o", color=ORANGE, markersize=6, zorder=7)
+    ax.text(person[0] + 0.26, person[1] - 0.48, "Mikrofon nah am Mund", ha="left", va="center", fontsize=8.6, color=TEXT)
+    ax.set_title("Draufsicht: ein Erklärvideo mit Fensterlicht", loc="left", fontsize=10.5, color=TEXT)
+    speichern(fig, "erklaervideo_aufbau.svg")
+
+
+# ---- Kapitel 10: Versuche ------------------------------------------------------------------
+def bild_versuch_bildwinkel() -> None:
+    """Versuch 2 in der Draufsicht: sichtbare Strecke an der Wand aus Abstand und Brennweite in Pixeln."""
+    f_px = GERAETE["Pixel 10"]["f_px"]
+    fig, ax = plt.subplots(figsize=(7, 3.3))
+    d = 2.0
+    w = VIDEO[0] * d / f_px
+    leere_achse(ax, (-2.9, 2.9), (-0.45, 2.55), gleich=True)
+    ax.add_patch(Polygon([(0, 0), (-w / 2, d), (w / 2, d)], closed=True, facecolor=HELLBLAU, edgecolor="none", zorder=1))
+    ax.plot([-w / 2, 0, w / 2], [d, 0, d], color=BLAU, linewidth=1.2, zorder=2)
+    ax.plot([-2.6, 2.6], [d, d], color=TEXT, linewidth=3.5, solid_capstyle="butt", zorder=4)
+    ax.text(-2.6, d + 0.08, "Wand mit Maßband", ha="left", va="bottom", fontsize=8.6, color=TEXT)
+    ax.add_patch(Rectangle((-0.16, -0.2), 0.32, 0.2, facecolor=NEBEN, edgecolor="none", zorder=6))
+    ax.text(0.26, -0.1, "Handy, Linse an der Spitze", ha="left", va="center", fontsize=8.6, color=TEXT)
+    mass(ax, (-w / 2, d + 0.32), (w / 2, d + 0.32), f"sichtbare Strecke W = 1920 · d / f_px = {de(w, 2)} m", versatz=(0, 2), va="bottom")
+    mass(ax, (0, 0.02), (0, d - 0.03), f"Abstand d = {de(d, 0)} m", versatz=(5, 0), ha="left", va="center")
+    ax.set_title(f"Versuch 2 von oben, Pixel 10 mit f_px = {f_px:.0f}", loc="left", fontsize=10.5, color=TEXT)
+    speichern(fig, "versuch_bildwinkel.svg")
+
+
+def bild_versuch_rauschen() -> None:
+    """Versuch 1: was die Messung zeigen sollte und wie die beiden typischen Abweichungen aussehen."""
+    fig, ax = plt.subplots(figsize=(7, 3.8))
+    zeiten = np.array([2.0, 5.0, 10.0, 30.0])
+    t = np.logspace(math.log10(2), math.log10(30), 100)
+    ax.plot(t, np.sqrt(t / 2), color=BLAU, label="Erwartung: Wurzel aus der Belichtungszeit")
+    ax.plot(zeiten, np.sqrt(zeiten / 2), "o", color=BLAU, markersize=8, markeredgecolor="white", markeredgewidth=1.5, zorder=5)
+    for ms in zeiten:
+        ax.annotate(de(math.sqrt(ms / 2)), (ms, math.sqrt(ms / 2)), textcoords="offset points", xytext=(-6, 7), ha="right", fontsize=8.6, color=TEXT)
+    ax.plot(t, (t / 2) ** 0.12, color=NEBEN, linewidth=1.4, linestyle=(0, (4, 3)), label="Schema: fast flach – das Handy glättet über die Zeit")
+    ax.plot(t, np.sqrt(t / 2) * np.sqrt(t / (t + 6)) / math.sqrt(30 / 36), color=ORANGE, linewidth=1.4, linestyle=(0, (4, 3)),
+            label="Schema: Knick nach unten bei kurzer Zeit – Ausleserauschen")
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ax.set_xticks(zeiten)
+    ax.set_xticklabels(["2", "5", "10", "30"])
+    ax.set_yticks([0.5, 1, 2, 4])
+    ax.set_yticklabels(["0,5", "1", "2", "4"])
+    ax.minorticks_off()
+    ax.set_xlim(1.7, 36)
+    ax.set_ylim(0.4, 5.5)
+    ax.set_xlabel("Belichtungszeit (ms)")
+    ax.set_ylabel("Mittel/Rauschen, bezogen auf die\nErwartung bei 2 ms")
+    ax.legend(loc="upper left", fontsize=8.4)
+    ax.set_title("Versuch 1: Erwartung und zwei mögliche Abweichungen", loc="left", fontsize=10.5, color=TEXT)
+    speichern(fig, "versuch_rauschen.svg")
+
+
+def bild_versuch_streifen() -> None:
+    """Versuch 4: Aus der Zahl der Streifen folgt die Durchlaufzeit des Sensors."""
+    fig, achsen = plt.subplots(1, 4, figsize=(7, 1.75))
+    for ax, durchlauf in zip(achsen, (5, 10, 20, 30)):
+        ax.imshow(streifenbild(2, durchlauf, 0.3), cmap="gray", vmin=0, vmax=1, interpolation="bilinear")
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.grid(False)
+        for rand in ax.spines.values():
+            rand.set_visible(False)
+        zahl = durchlauf / 10
+        ax.set_title(f"{de(zahl, 1).replace(',0', '')} {'Periode' if zahl <= 1 else 'Perioden'}: {durchlauf} ms", fontsize=9, color=TEXT)
+    fig.suptitle("2 ms Belichtung, flimmernde Lampe: Perioden über die Bildhöhe mal 10 ms = Durchlaufzeit",
+                 x=0.02, ha="left", fontsize=9.6, color=TEXT)
+    fig.subplots_adjust(wspace=0.08, top=0.74)
+    speichern(fig, "versuch_streifen.svg")
 
 
 if __name__ == "__main__":
@@ -1191,7 +2230,38 @@ if __name__ == "__main__":
     bild_unschaerfe_fokus()
     bild_schaerfebereich()
     bild_fokus_brennweite()
+    bild_bewegung_geometrie()
+    bild_bewegung_muster()
+    bild_verschlusswinkel()
     bild_flimmern()
+    bild_flimmern_fenster()
+    bild_flimmerstreifen()
     bild_rolling_shutter()
+    bild_scherung()
     bild_verzeichnung()
+    bild_lochkamera()
+    bild_verzeichnung_kurve()
+    bild_kippen()
+    bild_rueckprojektion()
+    bild_stabilisierung()
+    bild_lage()
+    bild_kette()
+    bild_bayer()
+    bild_pixelgruppen()
+    bild_farbtemperatur()
+    bild_tonwertkurve()
+    bild_schaerfen()
+    bild_stapeln()
+    bild_verdichtung()
+    bild_oeffnungen()
+    bild_helles_licht()
+    bild_lichtskala()
+    bild_halbschatten()
+    bild_abstand_licht()
+    bild_licht_aufbau()
+    bild_bildaufbau()
+    bild_erklaervideo_aufbau()
+    bild_versuch_bildwinkel()
+    bild_versuch_rauschen()
+    bild_versuch_streifen()
     print("\nDiagramme geschrieben nach", ZIEL)

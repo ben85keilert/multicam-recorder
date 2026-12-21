@@ -1,6 +1,6 @@
 # 6 Vom Sensor zur Datei
 
-[← Verzeichnung und Kalibrierung](05-verzeichnung-kalibrierung.md) · [Übersicht](README.md) · [Handy gegen Kamera →](07-handy-gegen-kamera.md)
+[← Verzeichnung und Kalibrierung](05-verzeichnung-kalibrierung.md) · [Übersicht](README.md) · [Glossar](glossar.md) · [Handy gegen Kamera →](07-handy-gegen-kamera.md)
 
 **Kurz:**
 
@@ -16,9 +16,19 @@
 
 ## 6.1 Die Kette
 
-Zwischen Sensor und Datei liegen viele Schritte. *Die Reihenfolge ist aus dem Gedächtnis,
-ungeprüft, und von Gerät zu Gerät verschieden*; dass es die Schritte gibt, zeigt Android, das für
-jeden einen Schalter hat:
+Was der Sensor liefert, ist noch kein Bild: je Pixel eine Zahl, proportional zum Licht, hinter
+einem Farbfilter. Bis daraus eine Videodatei wird, laufen viele Rechenschritte, im Handy in einem
+eigenen Baustein, dem Bildprozessor (englisch ISP, image signal processor; *Begriff aus dem
+Gedächtnis*). *Die Reihenfolge ist aus dem Gedächtnis, ungeprüft, und von Gerät zu Gerät
+verschieden*; dass es die Schritte gibt, zeigt Android, das für jeden einen Schalter hat.
+
+![Die Verarbeitungsschritte vom Sensor zur Datei als Kette von Kästen, gefärbt danach, wer den Schritt im Projekt bestimmt](bilder/kette.svg)
+
+Die Farbe im Bild sagt, wer den Schritt bei einer Aufnahme mit dem Leitstand bestimmt. Blau ist,
+was der Agent setzt oder nach der Messung sperrt; das steht in `aufnahme.json` und ist bei jeder
+Aufnahme gleich. Orange ist, was das Handy nach eigener Vorgabe tut. Diese Schritte sind der
+Grund, warum zwei Handys dieselbe Szene verschieden wiedergeben, und sie sind es, die sich mit
+einem Update ändern können. Dieselben Schritte als Tabelle, mit dem Schlüssel in Android:
 
 | Schritt | Was er tut | Schlüssel in Android | Im Agenten |
 |---|---|---|---|
@@ -44,17 +54,33 @@ Ein Pixel zählt Elektronen und kennt keine Farbe. Über jedem Pixel liegt desha
 Im Muster nach Bayer sitzt auf jedem zweiten Pixel Grün, als Träger der Helligkeit; Rot und Blau
 wechseln sich auf den übrigen ab [2]. Das Grünbild liegt also auf einem Schachbrettraster vor,
 Rot und Blau je auf einem Viertel der Pixel. Die zwei fehlenden Farbwerte jedes Pixels schätzt die
-Kamera aus den Nachbarn; dieser Schritt heißt Demosaicing [3].
+Kamera aus den Nachbarn; dieser Schritt heißt Demosaicing [3] (aus dem Mosaik wieder ein Bild
+machen).
+
+![Links das Bayer-Muster, in der Mitte die Messwerte um ein rotes Pixel, rechts die daraus geschätzten Werte für Grün und Blau](bilder/bayer.svg)
+
+Das Bild zeigt das einfachste Verfahren an einem Pixel. Das Pixel in der Mitte sitzt hinter einem
+roten Filter und hat 120 gemessen. Grün und Blau kennt es nicht. Seine vier direkten Nachbarn
+sind grün, die vier diagonalen blau; das einfachste Verfahren nimmt je deren Mittel (bilineare
+Interpolation: der fehlende Wert ist das Mittel der zwei oder vier benachbarten Pixel dieser
+Farbe [24]). Das Ergebnis ist ein Pixel mit drei Farbwerten, von denen einer gemessen und zwei
+geschätzt sind; im ganzen Bild sind also zwei Drittel der Farbwerte gerechnet. Die Zahlen im Bild
+sind ausgedacht. Kameras verwenden aufwendigere Verfahren, die Kanten erkennen und nicht über sie
+hinweg mitteln [3]; welches die beiden Handys verwenden, ist nicht bekannt.
 
 Folgen:
 
 - Die Auflösung in der Farbe ist geringer als in der Helligkeit.
-- An feinen, kontrastreichen Mustern rät die Schätzung falsch: Farbsäume und Moiré. Die Verfahren
-  werden an Kanten mit kräftigen Farben schlechter [4].
+- An feinen, kontrastreichen Mustern rät die Schätzung falsch, denn dort ist der Nachbar kein
+  guter Zeuge: Liegt eine Kante zwischen dem Pixel und seinem Nachbarn, mittelt das Verfahren
+  hell und dunkel. Es entstehen Farbsäume, falsche Farben und Moiré [24]. Die Verfahren werden an
+  Kanten mit kräftigen Farben schlechter [4].
 - Das Filter schluckt Licht. In [Kapitel 1](01-licht-sensor-iso.md) steckt das in der angenommenen
   Ausbeute von 0,3.
 
 ## 6.3 Vier oder neun Pixel für eines
+
+![Bayer-Muster, Vierergruppen und Neunergruppen gleichfarbiger Pixel nebeneinander](bilder/pixelgruppen.svg)
 
 Die Sensoren mit 48, 50 oder 108 Megapixeln tragen kein gewöhnliches Bayer-Muster. Bei Sony heißt
 die Anordnung „Quad Bayer“: Je 2 × 2 benachbarte Pixel haben dieselbe Farbe. Bei wenig Licht
@@ -65,16 +91,34 @@ Zusammenfassen von vier Pixeln die Pixelgröße verdoppelt und die Empfindlichke
 Der Sensor des Xiaomi 11T fasst neun Pixel zusammen (0,7 µm werden 2,1 µm, 108 werden 12 MP)
 [7]. Die Hauptkamera des Pixel 10 gibt nur die zusammengefassten 12 MP aus [8].
 
-Warum das sinnvoll ist: Vier Pixel zusammen haben den doppelten Rauschabstand
-([Kapitel 1](01-licht-sensor-iso.md)) und fassen mehr Ladung; mit umschaltbarer Wandlung wuchs die
+Im Bild sind die Gruppen weiß umrandet. Fasst man jede Gruppe zu einem Wert zusammen, entsteht
+wieder ein gewöhnliches Bayer-Muster mit einem Viertel oder einem Neuntel der Pixel, und das
+Ergänzen der Farben läuft wie in 6.2. Soll der Sensor dagegen seine volle Auflösung liefern,
+müssen die Farben erst so umgerechnet werden, als lägen sie im feinen Bayer-Muster; in einer
+Vierergruppe liegen gleichfarbige Gruppen aber vier Pixel auseinander statt zwei, die Schätzung
+ist entsprechend unsicherer (*eigene Folgerung aus dem Muster*).
+
+Warum das Zusammenfassen sinnvoll ist: Vier Pixel zusammen sammeln viermal so viele Elektronen
+und haben damit den doppelten Rauschabstand, die Wurzel aus vier
+([Kapitel 1](01-licht-sensor-iso.md)), und sie fassen mehr Ladung; mit umschaltbarer Wandlung wuchs die
 Sättigung eines Vierer-Pixels bei Samsung von 6000 auf 12 000 Elektronen [9]. Und die volle
 Auflösung könnte die Optik ohnehin kaum liefern ([Kapitel 2](02-brennweite-sensorgroesse.md),
 „Beugung“).
 
 ## 6.4 Weißabgleich und Farbtemperatur
 
-Lichtquellen haben verschiedene Spektren. Als Kennzahl dient die Farbtemperatur eines schwarzen
-Strahlers mit ähnlicher Farbe [10]:
+Lichtquellen haben verschiedene Spektren: Das Licht einer Glühlampe enthält viel Rot und wenig
+Blau, das des Himmels umgekehrt. Als Kennzahl dient die **Farbtemperatur**, die Temperatur eines
+schwarzen Strahlers mit ähnlicher Farbe [10]. Was die Zahl bedeutet, zeigt das Plancksche
+Strahlungsgesetz [25]:
+
+![Spektren schwarzer Strahler von 2700 bis 6500 Kelvin, bezogen auf den Wert bei 540 Nanometern](bilder/farbtemperatur.svg)
+
+Die Kurven sind so gelegt, dass alle bei Grün (540 nm) denselben Wert haben. Bei 5500 K ist das
+Spektrum im Sichtbaren fast flach; bei 2700 K kommt bei 460 nm (Blau) nur 0,40-mal so viel an wie
+bei Grün, bei 630 nm (Rot) dagegen 1,89-mal so viel, ein Verhältnis von Rot zu Blau von 4,7
+(*eigene Rechnung* aus dem Gesetz, `bilder/zeichnen.py`). Die verbreitete Sprechweise läuft der
+Physik entgegen: „Warmes“ Licht hat die niedrige Farbtemperatur, „kaltes“ die hohe.
 
 | Quelle | Farbtemperatur |
 |---|---|
@@ -88,8 +132,18 @@ Strahlers mit ähnlicher Farbe [10]:
 
 Die Werte stammen aus einer Tabelle in Wikipedia, die überwiegend ohne Beleg ist.
 
-Der Weißabgleich multipliziert die Farbkanäle mit Faktoren, sodass Weiß weiß wird; in Android
-sind es vier Faktoren für Rot, zweimal Grün und Blau [1]. Die Automatik schätzt die Lichtfarbe aus
+Ein weißes Blatt wirft das Licht zurück, das darauf fällt, und sieht für den Sensor unter der
+Glühlampe orange aus und unter dem Himmel bläulich. Das Auge gleicht das aus, die Kamera muss es
+rechnen: Der **Weißabgleich** multipliziert die Farbkanäle mit Faktoren, sodass Flächen, die
+neutral sind, auch neutral erscheinen [26]; in Android sind es vier Faktoren für Rot, zweimal
+Grün und Blau [1]. Für das Beispiel bei 2700 K müsste Rot mit 0,53 und Blau mit 2,5 malgenommen
+werden, damit die drei Wellenlängen gleich stark herauskommen (*eigene Rechnung an drei
+Wellenlängen; echte Farbfilter sind breit, die Faktoren eines Handys sind andere*). Daraus folgt
+eine Nebenwirkung: Der Faktor ist eine Verstärkung, und Verstärkung hebt das Rauschen mit
+([Kapitel 1](01-licht-sensor-iso.md)). Unter warmem Kunstlicht rauscht der blaue Kanal deshalb
+am stärksten (*eigene Folgerung, an den Geräten nicht gemessen*).
+
+Die Automatik schätzt die Lichtfarbe aus
 dem Bild und ändert sie laufend. Der Agent lässt sie beim Einstellen arbeiten und sperrt dann
 (`CONTROL_AWB_LOCK`), damit die Farbe über die Aufnahme gleich bleibt. Die Android-Doku empfiehlt
 ohnehin, den Weißabgleich zu sperren, bevor man die Belichtungsautomatik ausschaltet [1].
@@ -100,19 +154,33 @@ Faktoren nicht ausgleichen; eine Seite des Bildes wird blau oder die andere oran
 
 ## 6.5 Tonwertkurve
 
-Der Sensor ist linear: doppeltes Licht, doppelter Wert. Die Datei ist es nicht. Für sRGB lautet
-die Kodierung eines linearen Werts $C$ zwischen 0 und 1 [12]:
+Der Sensor ist linear: doppeltes Licht, doppelter Wert. Die Datei ist es nicht. Zwischen beiden
+liegt die **Tonwertkurve**, die Vorschrift, welcher Zahlenwert in der Datei zu welcher Lichtmenge
+gehört. Für sRGB, die übliche Kodierung von Fotos, lautet sie für einen linearen Wert $C$
+zwischen 0 und 1 [12]:
 
 $$C' = 12{,}92 C \quad (C \le 0{,}0031308), \qquad C' = 1{,}055 C^{1/2{,}4} - 0{,}055 \quad \text{sonst}$$
 
 Für Video nach Rec. 709 gilt eine ähnliche Kurve, $V = 1{,}099 L^{0{,}45} - 0{,}099$ oberhalb
-von $L = 0{,}018$ [13]. Die Kurven geben den dunklen Tönen mehr Stufen, weil das Auge dort feiner
-unterscheidet (*aus dem Gedächtnis, ungeprüft*). Mittleres Grau (18 % Reflexion) landet bei etwa
-118 von 255 [14].
+von $L = 0{,}018$ [13]. Das Ergebnis wird mit 255 malgenommen und gerundet, wenn die Datei 8 Bit
+je Farbe hat.
+
+![Links die Tonwertkurven für sRGB und Rec. 709 gegen eine lineare Kodierung, rechts die Zahl der Werte je Blendenstufe für sRGB und linear](bilder/tonwertkurve.svg)
+
+Links die Kurven. Mittleres Grau (18 % Reflexion) landet bei etwa 118 von 255 [14], nicht bei
+46, wo es linear läge. Eine halbe Lichtmenge ist deshalb nicht der halbe Zahlenwert: 9 % ergeben
+85, 36 % ergeben 162 (*eigene Rechnung* mit der Formel oben).
+
+Rechts der Grund für die Krümmung. Die 256 Werte eines 8-Bit-Bildes müssen auf den ganzen
+Helligkeitsumfang verteilt werden. Linear kodiert fiele die Hälfte aller Werte, 128, auf die
+hellste Blendenstufe (von halbem Weiß bis Weiß), 64 auf die zweite, und für die sechste Stufe
+blieben 4: Dunkle Flächen zerfielen in sichtbare Treppen. Die Kurve gibt der hellsten Stufe 67
+Werte und der sechsten noch 16 (*eigene Rechnung*). Dass das zur Wahrnehmung passt, weil das Auge
+im Dunklen feiner unterscheidet, ist *aus dem Gedächtnis, ungeprüft*.
 
 Daraus folgt: Helligkeitswerte im Video sind nicht proportional zum Licht. Wer aus einem Video
 auf Lichtmengen schließt, muss die Kurve umkehren; grob ist die Lichtmenge proportional zum Wert
-hoch 2,2 (so gerechnet in Kapitel 1, Abschnitt 1.5). Handys legen darüber noch ortsabhängige
+hoch 2,2 (so gerechnet in Kapitel 1, Abschnitt 1.5; Probe: $(118/255)^{2{,}2} = 0{,}18$). Handys legen darüber noch ortsabhängige
 Anpassungen, die Schatten heben und Lichter senken (*aus dem Gedächtnis, ungeprüft*); Android
 erwähnt 3D-Farbtabellen und selektive Farbverstärkung als Schritte, die erst mit einer eigenen
 Kurve der Anwendung abgeschaltet werden [1]. Eine feste Kurve gibt es dann nicht mehr.
@@ -128,6 +196,20 @@ der Aufnahme entfernt, „besonders im Dunkeln“; die Kantenanhebung verbessert
 [1]. Beide arbeiten gegeneinander, und beide erfinden nichts: Die Rauschminderung mittelt
 Nachbarn (im Video auch aufeinanderfolgende Bilder), die Schärfung hebt Unterschiede an.
 
+![Helligkeitsverlauf über eine Kante: mit Rauschen, nach Rauschminderung und nach anschließender Schärfung](bilder/schaerfen.svg)
+
+Das Bild zeigt beide Schritte an einer Kante, als Helligkeit längs einer Bildzeile (*gerechnet
+mit gewürfeltem Rauschen, nicht aufgenommen*). Links der Sensor: Die Kante ist steil, die Flächen
+sind unruhig. In der Mitte ist jeder Wert durch ein gewichtetes Mittel seiner Nachbarn ersetzt:
+Die Schwankung in den Flächen sinkt auf rund ein Viertel, aber die Kante wird mitgemittelt und
+dadurch flacher. Rechts die Schärfung. Das verbreitete Verfahren heißt Unscharfmaskieren: Vom
+Bild wird eine weichgezeichnete Kopie abgezogen, und der Unterschied wird verstärkt wieder
+aufgeschlagen, geschärft = Bild + (Bild − weichgezeichnet) × Stärke [27]. In Flächen ist der
+Unterschied fast null, an Kanten groß. Die Kante wird steiler, schießt aber über das Ziel hinaus:
+ein heller Saum auf der hellen Seite, ein dunkler auf der dunklen [27]. Feine Zeichnung, die die
+Rauschminderung weggemittelt hat, bringt die Schärfung nicht zurück, und das restliche Rauschen
+hebt sie wieder an (im Beispiel um die Hälfte).
+
 *Aus dem Gedächtnis, ungeprüft:* Bei wenig Licht entstehen daraus die typischen Fehler von
 Handybildern: Flächen ohne Struktur („wie Aquarell“), helle Säume an Kanten, im Video Schlieren
 hinter bewegten Dingen, weil die zeitliche Mittelung Bewegung und Rauschen verwechselt.
@@ -141,8 +223,21 @@ des Kalibrierblatts vergleichen.
 Ein Handyfoto ist selten eine einzelne Aufnahme. Der Übersichtsartikel von Delbracio u. a.
 beschreibt den Aufbau: mehrere Bilder kurz hintereinander aufnehmen und verrechnen, um mehr
 Qualität zu bekommen als aus einem Bild; gleich belichtete Bilder zu mitteln senkt das Rauschen
-mit der Wurzel aus ihrer Zahl [16]. Vier Arbeiten von Google, auf denen die Pixel-Kameras
-aufbauen:
+mit der Wurzel aus ihrer Zahl [16].
+
+![Dasselbe Motiv als eine Aufnahme, als Mittel aus 4 und aus 16 Aufnahmen, und als Mittel aus 16 Aufnahmen, in denen sich der Kreis bewegt](bilder/stapeln.svg)
+
+Der Grund ist derselbe wie beim Zusammenfassen von Pixeln (6.3): Sechzehn Aufnahmen enthalten
+zusammen sechzehnmal so viele Elektronen, und der Rauschabstand wächst mit deren Wurzel, also auf
+das Vierfache ([Kapitel 1](01-licht-sensor-iso.md)). Die drei linken Bilder zeigen das. Das
+rechte zeigt die Bedingung: Die Aufnahmen müssen deckungsgleich sein. Bewegt sich etwas zwischen
+ihnen, mittelt die Rechnung verschiedene Dinge, und der bewegte Teil verwischt wie bei einer
+langen Belichtung (*gezeichnet mit gewürfeltem Rauschen, nicht aufgenommen*). *Aus dem
+Gedächtnis, ungeprüft:* Die Kameras richten die Aufnahmen deshalb erst aufeinander aus und lassen
+Stellen, die nicht zur Deckung kommen, aus der Mittelung heraus; dort bleibt dann das Rauschen
+der einzelnen Aufnahme.
+
+Vier Arbeiten von Google, auf denen die Pixel-Kameras aufbauen:
 
 | Verfahren | Kern | Quelle |
 |---|---|---|
@@ -174,21 +269,41 @@ Rohbilder fremder Apps sind Einzelbilder. Mehr dazu in [Kapitel 9](09-praxis-han
 Der Agent schreibt H.264 in eine MP4-Datei (`Kamera2.kt`: `MediaRecorder.VideoEncoder.H264`), die
 Datenrate ist wählbar (10 oder 20 Mbit/s).
 
+**Wie viel zu sparen ist.** Ein Video 1920 × 1080 mit 30 Bildern/s hat 62 Millionen Pixel je
+Sekunde. Mit drei Farben zu 8 Bit wären das 1,5 Gbit/s, nach der Farbunterabtastung (siehe unten)
+noch 746 Mbit/s. Die Datei bekommt 10 Mbit/s. Die Verdichtung muss also 74 von 75 Teilen
+weglassen, und für jedes Pixel bleibt im Mittel ein Sechstel Bit (*eigene Rechnung*).
+
 **Wie H.264 und HEVC sparen** [21][22]:
 
-- **Farbunterabtastung 4:2:0.** Weil das Auge für Helligkeit empfindlicher ist als für Farbe,
-  haben die beiden Farbkanäle je nur ein Viertel der Abtastwerte. Aus 24 Bit je Pixel werden 12.
+![Links ein Raster aus 4 × 4 Pixeln mit einem Helligkeitswert je Pixel und einem Paar Farbwerte je vier Pixel, rechts eine Folge aus I- und P-Bildern mit ihrer Datenmenge](bilder/verdichtung.svg)
+
+- **Farbunterabtastung 4:2:0.** Das Bild wird nicht als Rot, Grün und Blau gespeichert, sondern
+  als ein Helligkeitsbild und zwei Farbbilder. Weil das Auge für Helligkeit empfindlicher ist als
+  für Farbe [28], haben die beiden Farbbilder in jeder Richtung nur die halbe Auflösung [28],
+  also je ein Viertel der Abtastwerte. Im Bild links: Auf 16 Pixel kommen 16 Helligkeitswerte und
+  4 + 4 Farbwerte, 24 Werte statt 48. Aus 24 Bit je Pixel werden 12.
 - **Vorhersage im Bild** (I-Bilder): Ein Block wird aus seinen Nachbarn vorhergesagt, kodiert wird
-  nur die Abweichung.
+  nur die Abweichung. Ein I-Bild braucht kein anderes Bild und lässt sich für sich allein
+  entschlüsseln [29].
 - **Vorhersage aus anderen Bildern** (P- und B-Bilder): Ein Block wird aus einem verschobenen
-  Block eines früheren oder späteren Bildes vorhergesagt. Wo sich nichts ändert, kostet das fast
-  nichts.
+  Block eines früheren oder späteren Bildes vorhergesagt; gespeichert werden die Verschiebung und
+  der Unterschied [29]. Wo sich nichts ändert, kostet das fast nichts. Im Bild rechts: Zwischen
+  zwei I-Bildern liegt eine Reihe von P-Bildern, jedes aus dem vorigen vorhergesagt und viel
+  kleiner (die Größen sind ein Schema, keine Messung). Welche Folge der Kodierer der beiden Handys
+  wählt, ist nicht bekannt.
 - **Quantisierung:** Die Abweichungen werden gerundet. Hier geht Information verloren, und hier
   stellt die Datenrate ein, wie viel.
 
 Die Liste fasst die beiden Übersichtsartikel zusammen. Im Wortlaut nachgelesen sind die Aussagen
 zu 4:2:0 und zu I-, P- und B-Bildern; Vorhersage im Bild und Quantisierung sind *aus dem
 Gedächtnis ergänzt, ungeprüft*.
+
+Für die Messung folgt daraus zweierlei (*eigene Folgerungen, nicht gemessen*). Feste Kamera und
+ruhiger Hintergrund sind für den Kodierer der günstigste Fall, weil sich der größte Teil des
+Bildes vorhersagen lässt und die Datenrate für die Person bleibt. Und die Bilder eines Videos
+sind nicht gleich gut: Feine Zeichnung an bewegten Teilen ist das Erste, was beim Runden verloren
+geht.
 
 Zahlen (*eigene Rechnung*, `bilder/zeichnen.py`):
 
@@ -222,8 +337,9 @@ weniger. Auch deshalb lohnt Licht.
 
 ## Quellen
 
-Gelesen am 20.12.2026 für dieses Tutorial. „Volltext“: als Text gelesen; „Seite“: Webseite
-abgerufen und die Stelle darin gefunden; „Zusammenfassung“: nur Abstract.
+Gelesen am 20.12.2026 für dieses Tutorial, die Quellen 24 bis 29 am 21.12.2026. „Volltext“: als
+Text gelesen; „Seite“: Webseite abgerufen und die Stelle darin gefunden; „Zusammenfassung“: nur
+Abstract.
 
 1. Android-Entwicklerdoku, `CaptureRequest`: `NOISE_REDUCTION_MODE`, `EDGE_MODE`, `TONEMAP_MODE`,
    `CONTROL_AWB_MODE`, `CONTROL_AWB_LOCK`, `COLOR_CORRECTION_GAINS`,
@@ -284,5 +400,18 @@ abgerufen und die Stelle darin gefunden; „Zusammenfassung“: nur Abstract.
 23. J.-R. Ohm, G. J. Sullivan, H. Schwarz, T. K. Tan, T. Wiegand, „Comparison of the Coding
     Efficiency of Video Coding Standards—Including High Efficiency Video Coding (HEVC)“, IEEE
     TCSVT 22(12), 2012, 1669–1684, DOI 10.1109/TCSVT.2012.2221192 (Zusammenfassung).
+24. Wikipedia, „Demosaicing“: https://en.wikipedia.org/wiki/Demosaicing (Seite; Abschnitt „Simple
+    interpolation“ zur bilinearen Interpolation, Abschnitt „Goal“ zu den Bildfehlern).
+25. Wikipedia, „Planck's law“: https://en.wikipedia.org/wiki/Planck%27s_law (Seite; Abschnitt
+    „Definition“, Form über der Wellenlänge).
+26. Wikipedia, „Color balance“: https://en.wikipedia.org/wiki/Color_balance (Seite; Abschnitt
+    „Scaling monitor R, G, and B“).
+27. Wikipedia, „Unsharp masking“: https://en.wikipedia.org/wiki/Unsharp_masking (Seite; Abschnitt
+    „Digital unsharp masking“ mit der Formel und dem Hinweis auf helle Säume).
+28. Wikipedia, „Chroma subsampling“: https://en.wikipedia.org/wiki/Chroma_subsampling (Seite;
+    Abschnitte „Rationale“ und „4:2:0“).
+29. Wikipedia, „Group of pictures“: https://en.wikipedia.org/wiki/Group_of_pictures (Seite;
+    Abschnitt „Elements“ zu I- und P-Bildern).
 
 Einstellungen des Agenten: `android/app/src/main/java/io/github/ben85keilert/multicam/Kamera2.kt`.
+Rechnungen und Bilder: `bilder/zeichnen.py`.
