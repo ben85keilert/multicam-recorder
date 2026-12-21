@@ -54,3 +54,11 @@ Videos, Zeiten je Bild, Bewegungsdaten (`.trc`, `.c3d`, `.mot`) und Schlüssel �
 (Gesicht) noch von anderen Personen. `.gitignore` und der Hook in `.githooks/pre-commit` halten sie
 draußen; Tests erzeugen ihre Bilder selbst. Die Ablage der Aufnahmen liegt außerhalb des
 Repos (Vorgabe: `~/Videos/multicam-recorder`).
+
+## Lizenz
+
+[AGPL-3.0](LICENSE). Nutzen, ändern und weitergeben ist frei, auch in der eigenen Praxis oder
+für den Eigenbedarf. Wer Leitstand oder Kamera-Agent in ein Produkt einbaut oder als Dienst
+betreibt, muss dessen Quelltext unter der AGPL offenlegen; wer das nicht möchte, braucht eine
+kommerzielle Lizenz des Projektinhabers (auf Anfrage). Beiträge unterliegen der CLA in
+[CONTRIBUTING.md](CONTRIBUTING.md), die dem Projektinhaber diese Dual-Lizenzierung offenhält.

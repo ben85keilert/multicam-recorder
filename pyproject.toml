@@ -2,6 +2,8 @@
 name = "leitstand"
 version = "0.1.0"
 description = "Leitstand für Aufnahmen mit mehreren Kameras (Webcams, Android-Handys), offline"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "numpy>=2.5.5",
